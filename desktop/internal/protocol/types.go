@@ -5,7 +5,7 @@ import (
 	"errors"
 )
 
-const AppVersion = "1.0.1"
+const AppVersion = "1.0.0"
 
 var (
 	CauseUnknownCommand = errors.New("unknown command")

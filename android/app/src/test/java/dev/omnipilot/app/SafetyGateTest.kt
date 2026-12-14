@@ -1,12 +1,10 @@
 package dev.omnipilot.app
 
-import dev.omnipilot.app.browser.AutomationMode
 import dev.omnipilot.app.security.SafetyGate
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import org.junit.After
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,8 +16,6 @@ class SafetyGateTest {
     fun tearDown() {
         SafetyGate.cancelPendingConfirmation()
         SafetyGate.setConfirmSensitiveActions(true)
-        SafetyGate.setAllowBrowserEval(false)
-        SafetyGate.setAutomationMode(AutomationMode.AUTO)
         SafetyGate.setPaused(false)
     }
 
@@ -87,16 +83,5 @@ class SafetyGateTest {
         SafetyGate.setPaused(true)
         assertFalse(waiting.await())
         assertTrue(testScheduler.currentTime < 500L)
-    }
-
-    @Test
-    fun browserEvalDefaultsOff_andAutomationModeDefaultsAuto() {
-        assertFalse(SafetyGate.allowBrowserEval.value)
-        assertEquals(AutomationMode.AUTO, SafetyGate.automationMode.value)
-
-        SafetyGate.setAllowBrowserEval(true)
-        SafetyGate.setAutomationMode(AutomationMode.WEBVIEW_ONLY)
-        assertTrue(SafetyGate.allowBrowserEval.value)
-        assertEquals(AutomationMode.WEBVIEW_ONLY, SafetyGate.automationMode.value)
     }
 }

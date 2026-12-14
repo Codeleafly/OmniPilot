@@ -12,7 +12,7 @@ OmniPilot ships a portable **`agentskills.io`-compliant skill** at [`.agents/ski
 .agents/skills/omnipilot/
 ├── SKILL.md                      # Lightweight YAML frontmatter + core workflow
 └── references/
-    ├── mobile-control.md         # Android Native vs In-App WebView & IME playbook
+    ├── mobile-control.md         # Android Native OS & IME playbook
     ├── cli-playbook.md           # Copy-pasteable recipes for all 5 platforms
     └── error-recovery.md         # Exact ERR_* recovery decision tree & CAPTCHA rules
 ```
@@ -63,8 +63,8 @@ Example `omnic devices --json` response:
       "platform": "android",
       "sdkInt": 35,
       "osVersion": "15",
-      "appVersion": "1.0.1",
-      "capabilities": ["screenshot", "ui_tree", "tap", "click", "...", "browser", "webview"],
+      "appVersion": "1.0.0",
+      "capabilities": ["screenshot", "ui_tree", "tap", "click", "...", "ime"],
       "latencyMs": 14
     }
   ]
@@ -90,9 +90,9 @@ Output on stdout:
   "ui_json_path": "/path/to/screenshots_omniC/shot_20261202_160500_123.json",
   "element_count": 24,
   "screen": { "width": 1080, "height": 2400, "densityDpi": 420, "rotation": 0 },
-  "active_package": "https://example.com",
-  "active_window": "Example Domain",
-  "capture_method": "webview",
+  "active_package": "com.android.settings",
+  "active_window": null,
+  "capture_method": "accessibility",
   "bytes": 184220
 }
 ```
@@ -122,7 +122,7 @@ omnic scroll --direction down --amount 5 --human --target android --json
 
 Check `{ "ok": true }` on every command. If `"ok": false`, read `error.code`:
 - `ERR_PAUSED_BY_USER` -> Stop immediately and wait for the user to resume.
-- `ERR_ACCESSIBILITY_DISABLED` -> Switch to Android In-App WebView (`omnic browser ...` / `--method webview`) for web workflows, or ask the user to enable Accessibility.
+- `ERR_ACCESSIBILITY_DISABLED` -> Ask the user to enable **OmniPilot Automation Bridge** in Android Accessibility settings.
 - `ERR_TARGET_NOT_FOUND` -> Refresh `omnic devices --json` or `omnic browser tabs --json`.
 
 See [`.agents/skills/omnipilot/references/error-recovery.md`](../.agents/skills/omnipilot/references/error-recovery.md) for the complete decision table.
@@ -131,32 +131,9 @@ See [`.agents/skills/omnipilot/references/error-recovery.md`](../.agents/skills/
 
 ## 3. End-to-End Playbooks by Platform
 
-### Playbook A — Android Web Automation Without Accessibility (`v1.0.1` In-App WebView)
+### Playbook A — Android Native App Automation (`AccessibilityService` + IME)
 
-When the user connects Android in `Auto` (with Accessibility OFF) or `WebView Only`, an AI agent can run complete web workflows with zero Accessibility, MediaProjection, or IME setup:
-
-```bash
-# 1. Check device status & automationMode
-omnic device-info --target android --json
-
-# 2. Open target URL in the service-retained In-App WebView
-omnic browser new-tab --url "https://news.ycombinator.com" --target android --json
-
-# 3. Capture WebView pixels + aligned visualViewport DOM coordinate map
-omnic screenshot --method webview --target android --json
-
-# 4. Read ./screenshots_omniC/shot_*.json -> tap link center (x, y)
-omnic tap --x 410 --y 520 --human --target android --json
-
-# 5. Navigate tab history or switch/close tabs
-omnic browser back --target android --json
-omnic browser tabs --target android --json
-omnic browser close-tab --tab-id 2 --target android --json
-```
-
-### Playbook B — Android Native App Automation (`AccessibilityService` + IME)
-
-When `AccessibilityService` is active (`Auto` or `Native Only`):
+When `AccessibilityService` is active:
 
 ```bash
 # Launch Android Settings
@@ -174,7 +151,7 @@ omnic key --key BACK --target android --json
 omnic key --key HOME --target android --json
 ```
 
-### Playbook C — Desktop & Browser Extension Multi-Target Workflow
+### Playbook B — Desktop & Browser Extension Multi-Target Workflow
 
 ```bash
 # Focus a desktop window on Windows/Linux/macOS
@@ -197,5 +174,5 @@ omnic screenshot --target browser --json
 ## 4. Human-in-the-Loop Safety & Boundaries
 
 - **CAPTCHA / Anti-Bot Checkpoints:** OmniPilot **never** solves or bypasses CAPTCHAs, Cloudflare Turnstile, reCAPTCHA, hCaptcha, or proof-of-work gates. When an agent sees one in a screenshot or `ui-tree`, it must pause, tell the user what is on screen, and wait for the user to solve it manually.
-- **Gated `shell` and `browser eval`:** Both are **disabled by default** (`--allow-shell` on Desktop; `Allow Browser Eval` on Android; `allowEval` on Browser Extension) and prompt for user approval when confirmation is enabled. Agents should prefer standard UI/DOM commands (`tap`, `click`, `type`, `ui-tree`, `files`) over `eval`/`shell` unless explicitly authorized.
-- **Kill-Switch Respect:** Users can pause or disconnect at any moment from the Android notification/`HomeScreen`/`BrowserScreen`, Browser Extension popup, or Desktop terminal (`p`/`q`) and global hotkeys (`Ctrl+Alt+P`/`Ctrl+Alt+Q`).
+- **Gated `shell` and `browser eval`:** Both are **disabled by default** (`--allow-shell` on Desktop; `allowEval` on Browser Extension) and prompt for user approval when confirmation is enabled. Agents should prefer standard UI/DOM commands (`tap`, `click`, `type`, `ui-tree`, `files`) over `eval`/`shell` unless explicitly authorized.
+- **Kill-Switch Respect:** Users can pause or disconnect at any moment from the Android notification/`HomeScreen`, Browser Extension popup, or Desktop terminal (`p`/`q`) and global hotkeys (`Ctrl+Alt+P`/`Ctrl+Alt+Q`).

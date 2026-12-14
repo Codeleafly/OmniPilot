@@ -2,7 +2,6 @@ package dev.omnipilot.app.protocol
 
 import dev.omnipilot.app.accessibility.ComboPlanner
 import dev.omnipilot.app.accessibility.GestureEngine
-import dev.omnipilot.app.browser.UrlPolicy
 import dev.omnipilot.app.ime.KeyCodeMapper
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -14,6 +13,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
+import java.net.URI
 
 data class ValidatedTap(
     val x: Int,
@@ -159,13 +159,6 @@ data class ValidatedLaunch(
     val component: String?,
 )
 
-data class ValidatedBrowser(
-    val action: String,
-    val tabId: Int?,
-    val url: String?,
-    val script: String?,
-)
-
 object CommandValidator {
     val ALLOWED_KEYS: Set<String>
         get() = KeyCodeMapper.ALLOWED_KEYS
@@ -174,8 +167,7 @@ object CommandValidator {
     val KEY_ACTIONS = setOf("press", "down", "up")
     val SCROLL_DIRECTIONS = setOf("up", "down", "left", "right")
     val TYPE_MODES = setOf("auto", "paste", "step")
-    val SCREENSHOT_METHODS = setOf("auto", "accessibility", "projection", "browser", "webview")
-    val BROWSER_ACTIONS = setOf("tabs", "new-tab", "close-tab", "back", "forward", "reload", "eval")
+    val SCREENSHOT_METHODS = setOf("auto", "accessibility", "projection")
     val AUDIO_SOURCES = setOf("internal", "mic")
 
     private fun isAbsent(el: JsonElement?): Boolean = el == null || el is JsonNull
@@ -572,34 +564,13 @@ object CommandValidator {
     }
 
     fun parseOpenUrl(params: JsonObject): String {
-        val url = requireString(params, "url")
-        return UrlPolicy.requireAllowedHttpUrl(url)
-    }
-
-    fun parseBrowser(params: JsonObject): ValidatedBrowser {
-        val rawAction = requireString(params, "action").trim().replace('_', '-')
-        require(rawAction in BROWSER_ACTIONS) {
-            "browser action must be one of: ${BROWSER_ACTIONS.joinToString(", ")}."
+        val url = requireString(params, "url").trim()
+        require(url.isNotEmpty()) { "open_url requires non-empty 'url'." }
+        val uri = runCatching { URI(url) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        require(scheme == "http" || scheme == "https") {
+            "Invalid URL '$url'. Only http:// and https:// URLs are allowed."
         }
-        val tabId = optInt(params, "tabId", 1, Int.MAX_VALUE)
-        val url = if (rawAction == "new-tab" && !isAbsent(params["url"])) {
-            UrlPolicy.requireAllowedHttpUrl(requireString(params, "url"))
-        } else {
-            null
-        }
-        val script = if (rawAction == "eval") {
-            val s = requireString(params, "script")
-            require(s.isNotBlank()) { "browser eval requires non-empty 'script'." }
-            require(s.length <= 256_000) { "browser eval 'script' exceeds 256000 characters." }
-            s
-        } else {
-            null
-        }
-        return ValidatedBrowser(
-            action = rawAction,
-            tabId = tabId,
-            url = url,
-            script = script,
-        )
+        return url
     }
 }

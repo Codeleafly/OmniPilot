@@ -1,6 +1,6 @@
 {
   "name": "omnipilot",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Zero-dependency cross-platform remote device automation bridge CLI (Android, Windows, Linux, macOS) for AI coding agents and developers.",
   "type": "module",
   "main": "./src/config.js",

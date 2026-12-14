@@ -870,6 +870,10 @@ async function normalizeScreenshotPngToViewport(pngBytes, targetWidth, targetHei
 }
 
 async function handleScreenshotCommand(id, params) {
+  const method = params?.method || 'auto';
+  if (method !== 'auto' && method !== 'browser') {
+    throw makeErr(ERROR_CODES.ERR_INVALID_PAYLOAD, `Unsupported screenshot method "${method}" on browser.`);
+  }
   const tab = await resolveTargetTab();
   assertTabAutomatable(tab);
 

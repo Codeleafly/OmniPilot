@@ -15,8 +15,8 @@ android {
         applicationId = "dev.omnipilot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 3
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -31,6 +31,17 @@ android {
         !keyAliasEnv.isNullOrBlank() &&
         !keyPasswordEnv.isNullOrBlank()
 
+    val debugKeystorePath = System.getenv("ANDROID_DEBUG_KEYSTORE_PATH")
+    val debugKeystorePassword = System.getenv("ANDROID_DEBUG_KEYSTORE_PASSWORD")
+    val debugKeyAliasEnv = System.getenv("ANDROID_DEBUG_KEY_ALIAS")
+    val debugKeyPasswordEnv = System.getenv("ANDROID_DEBUG_KEY_PASSWORD")
+
+    val hasCustomDebugKeystore = !debugKeystorePath.isNullOrBlank() &&
+        File(debugKeystorePath).exists() &&
+        !debugKeystorePassword.isNullOrBlank() &&
+        !debugKeyAliasEnv.isNullOrBlank() &&
+        !debugKeyPasswordEnv.isNullOrBlank()
+
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
@@ -38,6 +49,14 @@ android {
                 storePassword = keystorePassword
                 keyAlias = keyAliasEnv
                 keyPassword = keyPasswordEnv
+            }
+        }
+        if (hasCustomDebugKeystore) {
+            create("ciDebug") {
+                storeFile = File(debugKeystorePath!!)
+                storePassword = debugKeystorePassword
+                keyAlias = debugKeyAliasEnv
+                keyPassword = debugKeyPasswordEnv
             }
         }
     }
@@ -58,6 +77,9 @@ android {
         }
         debug {
             isMinifyEnabled = false
+            if (hasCustomDebugKeystore) {
+                signingConfig = signingConfigs.getByName("ciDebug")
+            }
         }
     }
 

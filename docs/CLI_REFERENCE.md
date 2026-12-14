@@ -1,4 +1,4 @@
-# OmniPilot CLI Reference (`omnipilot` / `omnic` v1.0.1)
+# OmniPilot CLI Reference (`omnipilot` / `omnic` v1.0.0)
 
 OmniPilot exposes **34 CLI commands** (5 daemon/IPC commands and 29 device action commands/shorthands backed by 29 wire `DEVICE_COMMANDS`).
 
@@ -10,7 +10,7 @@ Available across commands:
 - `--target <id|platform|name>`: Route command to a specific connected device (`android`, `windows`, `linux`, `macos`, `browser`, exact `deviceId`, `deviceId` prefix, or `deviceName` substring).
 - `--json`: Emit machine-readable JSON (`{ "ok": true, ... }` or `{ "ok": false, "error": { "code", "message" } }`).
 - `--timeout <ms>`: Override command timeout (`100..900000`, default `15000`; `30000` for `files read`, `files write`, `shell`; `audio` and long gestures auto-scale above `15000`).
-- `-v, --version`: Print CLI version (`1.0.1`).
+- `-v, --version`: Print CLI version (`1.0.0`).
 - `-h, --help`: Print help (`omnic <cmd> --help` works on every subcommand).
 
 **Process Exit Codes:**
@@ -62,16 +62,16 @@ omnic stop [--timeout <ms>] [--json]
 ### `omnic screenshot`
 Capture a PNG screenshot and its paired UI coordinate JSON file.
 ```bash
-omnic screenshot [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto|accessibility|projection|desktop|browser|webview] [--target <dev>] [--timeout <ms>] [--json]
+omnic screenshot [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto|accessibility|projection|desktop|browser] [--target <dev>] [--timeout <ms>] [--json]
 ```
 - Writes `<out-dir>/<name>.png` and `<out-dir>/<name>.json` (default `shot_<UTC_timestamp>`).
 - `--method`:
-  - `auto` (default): Chooses native OS capture or Android WebView based on target & Android `AutomationMode`.
+  - `auto` (default): Chooses the native capture backend for the target platform.
   - `accessibility`: Android 11+ (`API 30+`) `AccessibilityService.takeScreenshot()`.
-  - `projection`: Android `MediaProjection` capture (`ERR_UNSUPPORTED` in `WebView Only`).
-  - `webview`: Android In-App WebView software Canvas capture (`ERR_UNSUPPORTED` in `Native Only`).
-  - `browser`: Chromium Extension `captureVisibleTab` (normalized to CSS viewport pixels) or Android WebView.
+  - `projection`: Android `MediaProjection` capture.
+  - `browser`: Chromium Extension `captureVisibleTab` (normalized to CSS viewport pixels).
   - `desktop`: Desktop OS native capture.
+  - Platform validation: Browser Extension accepts `auto` or `browser` only (rejects `desktop`, `accessibility`, `projection`, and `webview` with `ERR_INVALID_PAYLOAD`); Android accepts `auto`, `accessibility`, or `projection` (rejects `desktop`, `browser`, `webview`); Desktop captures natively (`captureMethod: "desktop"`, rejects `browser`, `webview`).
 - JSON stdout keys: `ok`, `screenshot_path`, `ui_json_path`, `element_count`, `screen`, `active_package`, `active_window`, `capture_method`, `bytes`.
 
 ### `omnic ui-tree`
@@ -105,13 +105,13 @@ omnic long-press --x <0..100000> --y <0..100000> [--duration <1..60000>] [--huma
 ```bash
 omnic click --x <0..100000> --y <0..100000> [--button left|right|middle] [--clicks <1..5>] [--duration <1..60000>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
 ```
-- Defaults: `--button left`, `--clicks 1`, `--duration 50`. On Android Native, `right` maps to a `>= 600ms` long-press; on Android WebView, dispatches DOM `button=2` + `contextmenu`.
+- Defaults: `--button left`, `--clicks 1`, `--duration 50`. On Android, `right` maps to a `>= 600ms` long-press.
 
 ### `omnic move`
 ```bash
 omnic move (--x <int> --y <int> | --waypoints '[[x,y],...]') [--duration <0..60000>] [--curve <-2000..2000>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
 ```
-- Default `--duration`: `250` ms. On Desktop, Browser, and Android WebView, moves smoothly along straight/Bezier/Catmull-Rom trajectories; on Android Native, focuses the Accessibility node at the target coordinates (`ACTION_ACCESSIBILITY_FOCUS`).
+- Default `--duration`: `250` ms. On Desktop and Browser, moves smoothly along straight/Bezier/Catmull-Rom trajectories; on Android, focuses the Accessibility node at the target coordinates (`ACTION_ACCESSIBILITY_FOCUS`).
 
 ### `omnic scroll`
 ```bash
@@ -186,13 +186,13 @@ omnic hotkey --keys <MOD+KEY>     [--action press|down|up] [--repeat <1..50>] [-
 ```bash
 omnic launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args '["..."]'] [--target <dev>] [--json]
 ```
-- Launches Android app/activity (disabled in `WebView Only` -> `ERR_UNSUPPORTED`), Desktop executable/app, or focuses/opens matching Browser tab.
+- Launches Android app/activity, Desktop executable/app, or focuses/opens matching Browser tab.
 
 ### `omnic open-url`
 ```bash
 omnic open-url --url "<https://...>" [--target <dev>] [--json]
 ```
-- Enforces `http://` / `https://` on Android (`ERR_INVALID_PAYLOAD` otherwise); rejects `javascript:`, `vbscript:`, `data:` on Browser (`ERR_USER_DENIED`). In Android WebView mode, opens in the built-in browser (`MAX_TABS = 10`).
+- Enforces `http://` / `https://` on Android (`ERR_INVALID_PAYLOAD` otherwise); rejects `javascript:`, `vbscript:`, `data:` on Browser (`ERR_USER_DENIED`).
 
 ### `omnic windows`
 ```bash
@@ -202,7 +202,7 @@ omnic windows focus (--id <id> | --title "<substr>" | --pid <int>) [--target <de
 - Supported on Desktop and Browser Extension (`ERR_UNSUPPORTED` on Android).
 
 ### `omnic browser`
-Supported on **Browser Extension (`--target browser`)** and **Android In-App WebView (`--target android`, unless `Automation Mode` is `Native Only`)**:
+Supported on **Browser Extension (`--target browser`)** (`ERR_UNSUPPORTED` on Android):
 ```bash
 omnic browser tabs [--target <dev>] [--json]
 omnic browser new-tab [--url "<url>"] [--target <dev>] [--json]
@@ -212,7 +212,7 @@ omnic browser forward [--tab-id <int>] [--target <dev>] [--json]
 omnic browser reload [--tab-id <int>] [--target <dev>] [--json]
 omnic browser eval --script "<js>" [--tab-id <int>] [--target <dev>] [--json]
 ```
-- `eval` is **disabled by default** on both Browser Extension (`allowEval: false`) and Android (`Allow Browser Eval` = `false`) and triggers confirmation when `confirmSensitive` is ON.
+- `eval` is **disabled by default** on the Browser Extension (`allowEval: false`) and triggers confirmation when `confirmSensitive` is ON.
 
 ### `omnic clipboard`
 ```bash
@@ -224,7 +224,7 @@ omnic clipboard set --text "<string>" [--target <dev>] [--json]
 ```bash
 omnic device-info [--target <dev>] [--json]
 ```
-- Returns platform, OS/SDK, screen dimensions, battery (Android), active app/window/URL, `paused`, `permissions` (including Android `webview`, `browser`, `evalAllowed`, `automationMode`), and `capabilities`.
+- Returns platform, OS/SDK, screen dimensions, battery (Android), active app/window/URL, `paused`, `permissions`, and `capabilities`.
 
 ### `omnic files`
 Supported on **Android** (`github` All Files / `play` SAF) and **Desktop** (`--root-dir` root jail). Returns `ERR_UNSUPPORTED` on Browser Extension.

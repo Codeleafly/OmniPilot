@@ -48,7 +48,7 @@ test('prints --help and --version cleanly including cross-platform and gaming co
   const shotHelp = await runCli(['screenshot', '--help']);
   assert.equal(shotHelp.code, 0);
   assert.match(shotHelp.stdout, /--out-dir/);
-  assert.match(shotHelp.stdout, /webview/);
+  assert.match(shotHelp.stdout, /browser/);
 
   const joyHelp = await runCli(['joystick', '--help']);
   assert.equal(joyHelp.code, 0);
@@ -85,6 +85,7 @@ test('cli package.json and entrypoint remain cleanly globally installable', asyn
   const pkg = JSON.parse(await fs.readFile(CLI_PKG, 'utf8'));
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.equal(pkg.name, 'omnipilot');
+  assert.equal(pkg.version, VERSION);
   assert.equal(pkg.bin?.omnipilot, './bin/omnipilot.js');
   assert.equal(pkg.bin?.omnic, './bin/omnipilot.js');
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bin/') && pkg.files.includes('src/'));
@@ -313,12 +314,12 @@ test('validates CLI arguments, negative numeric flags, and emits structured --js
     assert.equal(validBrowserEval.code, 1);
     assert.equal(JSON.parse(validBrowserEval.stdout).error.code, ERROR_CODES.ERR_DAEMON_NOT_RUNNING);
 
-    const validWebviewShot = await runCli(
+    const invalidWebviewShot = await runCli(
       ['screenshot', '--target', 'android', '--method', 'webview', '--json'],
       { OMNIPILOT_HOME: emptyHome },
     );
-    assert.equal(validWebviewShot.code, 1);
-    assert.equal(JSON.parse(validWebviewShot.stdout).error.code, ERROR_CODES.ERR_DAEMON_NOT_RUNNING);
+    assert.equal(invalidWebviewShot.code, 2);
+    assert.equal(JSON.parse(invalidWebviewShot.stdout).error.code, ERROR_CODES.ERR_INVALID_PAYLOAD);
 
     const invalidShotMethod = await runCli(
       ['screenshot', '--method', 'telepathy', '--json'],
