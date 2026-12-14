@@ -63,7 +63,7 @@ Example `omnic devices --json` response:
       "platform": "android",
       "sdkInt": 35,
       "osVersion": "15",
-      "appVersion": "1.0.1",
+      "appVersion": "1.0.0",
       "capabilities": ["screenshot", "ui_tree", "tap", "click", "...", "ime"],
       "latencyMs": 14
     }

@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Node.js >= 20 with omnipilot (omnic) CLI installed and a running daemon paired with Android (dev.omnipilot.app), Desktop (omnipilot-agent), or Chromium Browser Bridge.
 metadata:
   author: OmniPilot
-  version: "1.0.1"
+  version: "1.0.0"
   homepage: https://github.com/Codeleafly/OmniPilot
 ---
 

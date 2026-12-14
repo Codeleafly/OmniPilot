@@ -1,4 +1,4 @@
-# OmniPilot CLI Reference (`omnipilot` / `omnic` v1.0.1)
+# OmniPilot CLI Reference (`omnipilot` / `omnic` v1.0.0)
 
 OmniPilot exposes **34 CLI commands** (5 daemon/IPC commands and 29 device action commands/shorthands backed by 29 wire `DEVICE_COMMANDS`).
 
@@ -10,7 +10,7 @@ Available across commands:
 - `--target <id|platform|name>`: Route command to a specific connected device (`android`, `windows`, `linux`, `macos`, `browser`, exact `deviceId`, `deviceId` prefix, or `deviceName` substring).
 - `--json`: Emit machine-readable JSON (`{ "ok": true, ... }` or `{ "ok": false, "error": { "code", "message" } }`).
 - `--timeout <ms>`: Override command timeout (`100..900000`, default `15000`; `30000` for `files read`, `files write`, `shell`; `audio` and long gestures auto-scale above `15000`).
-- `-v, --version`: Print CLI version (`1.0.1`).
+- `-v, --version`: Print CLI version (`1.0.0`).
 - `-h, --help`: Print help (`omnic <cmd> --help` works on every subcommand).
 
 **Process Exit Codes:**
@@ -71,6 +71,7 @@ omnic screenshot [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--
   - `projection`: Android `MediaProjection` capture.
   - `browser`: Chromium Extension `captureVisibleTab` (normalized to CSS viewport pixels).
   - `desktop`: Desktop OS native capture.
+  - Platform validation: Browser Extension accepts `auto` or `browser` only (rejects `desktop`, `accessibility`, `projection`, and `webview` with `ERR_INVALID_PAYLOAD`); Android accepts `auto`, `accessibility`, or `projection` (rejects `desktop`, `browser`, `webview`); Desktop captures natively (`captureMethod: "desktop"`, rejects `browser`, `webview`).
 - JSON stdout keys: `ok`, `screenshot_path`, `ui_json_path`, `element_count`, `screen`, `active_package`, `active_window`, `capture_method`, `bytes`.
 
 ### `omnic ui-tree`

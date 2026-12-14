@@ -75,6 +75,11 @@ async function connectMockClient(
     authReject = reject;
   });
 
+  // Prevent late ECONNRESET/EPIPE on socket teardown from escaping as uncaughtException.
+  socket.sock.on('error', (err) => {
+    authReject(err);
+  });
+
   const sendText = (obj) => socket.sock.write(encodeTextFrame(JSON.stringify(obj), { masked: true }));
   const sendBinary = (meta, payload) => {
     const proto = encodeBinaryFrame(meta, payload);

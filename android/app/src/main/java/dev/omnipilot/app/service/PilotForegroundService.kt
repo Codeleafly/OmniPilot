@@ -30,7 +30,6 @@ import androidx.core.content.IntentCompat
 import dev.omnipilot.app.BuildConfig
 import dev.omnipilot.app.MainActivity
 import dev.omnipilot.app.R
-import dev.omnipilot.app.accessibility.ComboPlanner
 import dev.omnipilot.app.accessibility.ComboRunner
 import dev.omnipilot.app.accessibility.ComboStepExecutor
 import dev.omnipilot.app.accessibility.GestureEngine

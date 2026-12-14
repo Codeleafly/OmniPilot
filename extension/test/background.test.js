@@ -418,6 +418,10 @@ test('extension background connects, authenticates, executes gated commands, rot
   assert.equal(shot.binary.toString('hex').slice(0, 16), '89504e470d0a1a0a');
   assert.equal(shot.data.elements[0].text, 'Submit');
 
+  const badShotMethod = await server.sendCommand('screenshot', { method: 'desktop', includeUi: false }, { target: dev.deviceId });
+  assert.equal(badShotMethod.ok, false);
+  assert.equal(badShotMethod.error.code, 'ERR_INVALID_PAYLOAD');
+
   // 5. Unsupported commands & restricted browser URL return ERR_UNSUPPORTED
   const shellRes = await server.sendCommand('shell', { command: 'whoami' }, { target: dev.deviceId });
   assert.equal(shellRes.ok, false);

@@ -5,10 +5,10 @@
 Repository: [https://github.com/Codeleafly/OmniPilot](https://github.com/Codeleafly/OmniPilot)
 
 OmniPilot separates **eyes and hands** from agent reasoning across five target platforms (`android`, `windows`, `linux`, `macos`, `browser`):
-- **`cli/` (`omnipilot` / `omnic`)**: Pure Node.js ESM CLI (`v1.0.1`) with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), and 34 one-shot flag commands.
-- **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.1`) for Chrome, Edge, Brave, Opera, and Vivaldi providing DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
-- **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.1`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
-- **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose Material 3 companion app (`v1.0.1`) for **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService` for hardware-equivalent `CTRL+W` / `ALT+TAB` / `F1..F24` combos; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
+- **`cli/` (`omnipilot` / `omnic`)**: Pure Node.js ESM CLI (`v1.0.0`) with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), and 34 one-shot flag commands.
+- **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.0`) for Chrome, Edge, Brave, Opera, and Vivaldi providing DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
+- **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.0`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
+- **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose Material 3 companion app (`v1.0.0`) for **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService` for hardware-equivalent `CTRL+W` / `ALT+TAB` / `F1..F24` combos; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
 - **`.agents/skills/omnipilot/` (`agentskills.io` Agent Skill)**: Portable, Markdown-only skill package ([`SKILL.md`](.agents/skills/omnipilot/SKILL.md) + `references/`) teaching Antigravity, Claude Code, OpenAI Codex CLI, and Gemini CLI how to run OmniPilot's perceive-act loop, Android Native & IME control, and error recovery safely.
 
 ---
@@ -64,7 +64,7 @@ npm install -g ./cli
 **Or directly from a GitHub Release CLI archive** (`omnipilot-cli-v*.tar.gz`):
 
 ```bash
-npm install -g ./omnipilot-cli-v1.0.1.tar.gz
+npm install -g ./omnipilot-cli-v1.0.0.tar.gz
 ```
 
 *(Note: `npm link` inside `cli/` also works for local development. On Termux, `#!/usr/bin/env node` works out of the box via `termux-exec`; if running an older Termux environment without `termux-exec` after a tarball install, run `termux-fix-shebang "$(command -v omnipilot)"`.)*
@@ -127,7 +127,7 @@ Install `app-github-release.apk` (or debug build) from [Releases](https://github
 Compatible with **Chrome, Edge, Brave, Opera, and Vivaldi** (Manifest V3).
 
 **Install unpacked:**
-1. Clone the repo (`extension/`) or download & unzip `omnipilot-browser-extension-v1.0.1.zip` from GitHub Releases.
+1. Clone the repo (`extension/`) or download & unzip `omnipilot-browser-extension-v1.0.0.zip` from GitHub Releases.
 2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
 
 **Connect & configure:**
@@ -177,7 +177,7 @@ omnipilot-agent --url "wss://pilot.yourdomain.com/?code=K9M4-P2X7" --allow-shell
 - `--root-dir <path>`: Root directory accessible to `files` commands (default: user home directory)
 - `--name <name>`: Custom device display name (default: system hostname)
 - `--state-dir <path>`: Directory to persist `agent_device_id` (default: `~/.omnipilot`)
-- `--version`: Print agent version (`omnipilot-agent v1.0.1 (<platform>)`) and exit
+- `--version`: Print agent version (`omnipilot-agent v1.0.0 (<platform>)`) and exit
 
 **Desktop Safety Controls:**
 - Interactive terminal kill-switch (all desktop platforms): type `p` + Enter to Pause/Resume, `q` + Enter (or `Ctrl+C` / `SIGTERM`) to Disconnect.
@@ -300,7 +300,7 @@ Supported `key` / `hotkey` tokens (up to 5 keys, modifiers `CTRL`/`LCTRL`/`RCTRL
 - **`type` & `key` / `hotkey`**: Android IME/Accessibility fallback, Desktop native input, and Browser `type` support `--human` step cadence (auto-defaulting base delay to `42ms` unless `--mode paste` is set). Note that Browser content-script input events are synthetic (`isTrusted: false`), whereas browser-level tab shortcuts (`CTRL/META+W/T/R`, `CTRL/META+SHIFT+R`, `F5`, `ALT+LEFT/RIGHT`, `BACK`, `CTRL+TAB`, `CTRL+SHIFT+TAB`, `CTRL/META+1..9`) execute natively via `chrome.tabs`/`chrome.windows`.
 - **Multi-touch gaming inputs (`multi-tap`, `two-finger-swipe`, `rotate`, `gesture`, `joystick`)**: On Android, all execute as native multi-stroke / chained Accessibility gestures (with up to 9 concurrent buttons on `joystick`). On Desktop, Windows uses `InjectTouchInput` for `multi-tap` and `joystick` when touch injection is available, while Linux/macOS/non-touch Windows emulate via cursor clicks/drags (`joystick` temporarily clicks action buttons while re-holding stick on fallback desktops). On Browser, the DOM bridge (`content.js`) dispatches multi-touch synthetic `TouchEvent` / `PointerEvent` sequences inside web pages.
 - **Browser Restricted Pages & Unsupported Wire Methods**: Privileged extension browser URLs (`chrome://`, `chrome-extension://`, `edge://`, `brave://`, `opera://`, `vivaldi://`, `about:`, `devtools://`, `view-source:`, Chrome Web Store, Edge Add-ons) reject page inspection/input with `ERR_UNSUPPORTED`. Cross-origin iframes are not traversed (`all_frames: false`), though open Shadow DOM roots inside top-level pages are inspected.
-- **`screenshot --method`**: Android uses `auto` (Accessibility on API 30+ or `MediaProjection`), `accessibility`, or `projection` (rejects `desktop`, `browser`, and `webview` with `ERR_INVALID_PAYLOAD`). Desktop captures natively (`captureMethod: "desktop"`, rejects `browser`/`webview` with `ERR_INVALID_PAYLOAD`). Browser Extension uses `captureVisibleTab` normalized to CSS viewport pixels via `OffscreenCanvas` (`captureMethod: "browser"`).
+- **`screenshot --method`**: Android uses `auto` (Accessibility on API 30+ or `MediaProjection`), `accessibility`, or `projection` (rejects `desktop`, `browser`, and `webview` with `ERR_INVALID_PAYLOAD`). Desktop captures natively (`captureMethod: "desktop"`, rejects `browser`/`webview` with `ERR_INVALID_PAYLOAD`). Browser Extension accepts `auto` or `browser` only (`captureVisibleTab` normalized to CSS viewport pixels via `OffscreenCanvas`, `captureMethod: "browser"`; rejects `desktop`, `accessibility`, `projection`, and `webview` with `ERR_INVALID_PAYLOAD`).
 
 ---
 
@@ -361,6 +361,8 @@ When sideloading the APK on Android 13 or newer, the OS disables Accessibility s
 | **`github`** | `.apk` | `MANAGE_EXTERNAL_STORAGE` (All Files `/sdcard/`) | `android/app/src/github/` |
 | **`play`** | `.aab` | **None** — Scoped Storage / SAF (`ACTION_OPEN_DOCUMENT_TREE`) | `android/app/src/play/` |
 
+Android builds default to `versionCode = 3` (overridable via `ANDROID_VERSION_CODE`) and `versionName = "1.0.0"`. Release builds in `.github/workflows/release.yml` require persistent signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), and CI debug builds in `.github/workflows/ci.yml` optionally apply `ANDROID_DEBUG_KEYSTORE_BASE64` (`DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) so debug APKs preserve a stable signing certificate across runs.
+
 GitHub Releases (`v*` tags via `.github/workflows/release.yml`) publish **10 artifacts**:
 - `app-github-release.apk` and `app-play-release.aab`
 - `omnipilot-cli-v*.tar.gz`
@@ -407,9 +409,9 @@ CLI + Extension checks, Windows/Linux/macOS Go builds (`CGO_ENABLED=1` on macOS)
 
 ---
 
-## Post-v1.0.1 Roadmap
+## Post-v1.0.0 Roadmap
 
-The following items are **not** included in `v1.0.1` and are planned for future releases:
+The following items are **not** included in `v1.0.0` and are planned for future releases:
 - Cross-origin iframe UI/input coordination in `extension/` (`all_frames` coordinator) and dedicated Firefox / Safari WebExtension packaging
 - Optional npm registry publication for `omnipilot` / Homebrew tap for `omnipilot-agent` alongside GitHub Release archives
 - Native Linux X11/Wayland AT-SPI2 / input integration and global hotkey listener without relying on external CLI helpers

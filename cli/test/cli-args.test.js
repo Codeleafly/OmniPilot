@@ -85,6 +85,7 @@ test('cli package.json and entrypoint remain cleanly globally installable', asyn
   const pkg = JSON.parse(await fs.readFile(CLI_PKG, 'utf8'));
   assert.deepEqual(pkg.dependencies ?? {}, {});
   assert.equal(pkg.name, 'omnipilot');
+  assert.equal(pkg.version, VERSION);
   assert.equal(pkg.bin?.omnipilot, './bin/omnipilot.js');
   assert.equal(pkg.bin?.omnic, './bin/omnipilot.js');
   assert.ok(Array.isArray(pkg.files) && pkg.files.includes('bin/') && pkg.files.includes('src/'));

@@ -1,6 +1,6 @@
 # PLAN.md — OmniPilot Architecture & Implementation Blueprint
 
-> **Goal:** Build **OmniPilot** (`v1.0.1`), an open-source, zero-dependency cross-platform remote automation bridge across **Android, Windows, Linux, macOS, and Chromium Browsers**, engineered so shell-capable AI coding agents (e.g., Antigravity, Claude Code, Codex) and developers can inspect screens and DOM trees, extract exact UI coordinates, dispatch mouse/keyboard/multi-touch/browser gestures, manage desktop windows and browser tabs, capture audio, access root-jailed/scoped files, and run gated desktop commands over `ws://` or VPS `wss://`.
+> **Goal:** Build **OmniPilot** (`v1.0.0`), an open-source, zero-dependency cross-platform remote automation bridge across **Android, Windows, Linux, macOS, and Chromium Browsers**, engineered so shell-capable AI coding agents (e.g., Antigravity, Claude Code, Codex) and developers can inspect screens and DOM trees, extract exact UI coordinates, dispatch mouse/keyboard/multi-touch/browser gestures, manage desktop windows and browser tabs, capture audio, access root-jailed/scoped files, and run gated desktop commands over `ws://` or VPS `wss://`.
 
 ---
 
@@ -50,12 +50,12 @@ Unlike agents that embed an LLM inside each client, OmniPilot cleanly separates 
 
 ## 2. Repository Structure & Naming
 
-- **Project Name:** `OmniPilot` (`v1.0.1`)
+- **Project Name:** `OmniPilot` (`v1.0.0`)
 - **Repository:** `https://github.com/Codeleafly/OmniPilot`
 - **CLI Binary Names:** `omnipilot` and short alias `omnic`
 - **Browser Extension Name:** `OmniPilot Browser Bridge` (`extension/`, MV3, `platform: "browser"`)
 - **Desktop Companion Binary:** `omnipilot-agent`
-- **Android Application ID:** `dev.omnipilot.app` (`minSdk = 26`, `targetSdk = 35`)
+- **Android Application ID:** `dev.omnipilot.app` (`minSdk = 26`, `targetSdk = 35`, `versionCode = 3` / `ANDROID_VERSION_CODE`, `versionName = "1.0.0"`)
 - **State Directory:** `~/.omnipilot/` (override via `OMNIPILOT_HOME` for CLI, `--state-dir` for `omnipilot-agent`)
 - **Default Output Directories (relative to CWD, overridable via `--out-dir`):**
   - Screenshots + UI JSONs: `./screenshots_omniC/`
@@ -85,7 +85,7 @@ OmniPilot/
 ├── .gitignore                        # Ignores .omnipilot/, capture/output dirs, keystores, Gradle outputs
 ├── .github/
 │   └── workflows/
-│       ├── ci.yml                    # Push/PR: cli-test (CLI + Extension, Node 20/22), desktop-check, android-check
+│       ├── ci.yml                    # Push/PR: cli-test (CLI + Extension, Node lts/*), desktop-check, android-check
 │       └── release.yml               # Tag v*: verify + 5 desktop targets + APK + AAB + CLI tarball + ext zip
 ├── cli/
 │   ├── package.json                  # "type": "module", "dependencies": {}, bin: omnipilot & omnic
@@ -139,7 +139,7 @@ OmniPilot/
 │   │       └── main.go               # Agent flags, p/q terminal kill-switch, global hotkeys, WS lifecycle
 │   └── internal/
 │       ├── protocol/
-│       │   ├── types.go              # Shared DTOs, app version ("1.0.1"), sentinel errors, 15 error codes
+│       │   ├── types.go              # Shared DTOs, app version ("1.0.0"), sentinel errors, 15 error codes
 │       │   ├── binary.go             # Binary frame encoder/decoder matching cli/src/protocol/schema.js
 │       │   ├── validator.go          # Strict Go command parameter parsers + key/combo normalization
 │       │   └── *_test.go
@@ -403,7 +403,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
   - `--root-dir <path>` (default user home): Jail directory for `files` subcommands
   - `--name <name>` (default system hostname): Device display name
   - `--state-dir <path>` (default `~/.omnipilot`): Persists `agent_device_id` UUID (`0600`)
-  - `--version`: Prints `omnipilot-agent v1.0.1 (<platform>)` and exits
+  - `--version`: Prints `omnipilot-agent v1.0.0 (<platform>)` and exits
 - **Kill-Switch & Gating (`internal/safety/gate.go`, `internal/agent/dispatcher.go`):**
   - Terminal input listener on all OSes: `'p'`/`"pause"` toggles Pause/Resume; `'q'`/`"quit"`/`"exit"` or `SIGINT`/`SIGTERM` disconnects and exits.
   - Global OS hotkeys (`Ctrl+Alt+P` Pause/Resume, `Ctrl+Alt+Q` Disconnect) run on Windows (`RegisterHotKey`) and macOS (`CGEventTap`, Control+Option+P/Q); Linux uses terminal + `SIGINT`/`SIGTERM`.
@@ -438,7 +438,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
   chunked at `512 KiB` (`BINARY_CHUNK_SIZE`) with `64 MiB` max frame payload (`MAX_WS_PAYLOAD_BYTES`) and end-to-end SHA-256 verification.
 - **Heartbeat:** `20s` server ping interval (`HEARTBEAT_INTERVAL_MS`), `45s` timeout (`HEARTBEAT_TIMEOUT_MS`).
 
-### 7.2 Standard Error Codes (17 Total in CLI & Extension; 15 in Desktop Go; 12 in Android)
+### 7.2 Standard Error Codes (17 Total in CLI & Extension; 15 in Desktop Go; 13 in Android)
 - `ERR_AUTH_FAILED` — Challenge verification failed, pairing code expired/used, or invalid IPC token.
 - `ERR_DEVICE_OFFLINE` — No authenticated device/browser currently connected to `serve`.
 - `ERR_DEVICE_BUSY` — Server reached maximum concurrent devices (`32`).
@@ -493,7 +493,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 ```text
 +-------------------------------------------------------+
 |  OmniPilot                         [ * Connected ]    |
-|  v1.0.1 (github)                                      |
+|  v1.0.0 (github)                                      |
 +-------------------------------------------------------+
 |  CONNECTION                                           |
 |  +-----------------------------------------------+    |
@@ -540,7 +540,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
   - **Pause Control / Resume Control** & **Disconnect**: Immediate popup kill-switch (`ERR_PAUSED_BY_USER`).
 
 ### 9.2 Screenshots, DOM UI Tree, Input & Explicit Boundaries (`src/content.js`, `src/background.js`)
-- **HiDPI-Normalized Screenshots:** `captureVisibleTab` PNGs are decoded (`createImageBitmap`) and scaled via `OffscreenCanvas` back to CSS viewport pixels (`window.innerWidth x window.innerHeight`) when `devicePixelRatio != 1`, aligning PNG pixel coordinates 1:1 with `getBoundingClientRect()` coordinates (`captureMethod: "browser"`).
+- **HiDPI-Normalized Screenshots:** `captureVisibleTab` PNGs are decoded (`createImageBitmap`) and scaled via `OffscreenCanvas` back to CSS viewport pixels (`window.innerWidth x window.innerHeight`) when `devicePixelRatio != 1`, aligning PNG pixel coordinates 1:1 with `getBoundingClientRect()` coordinates (`captureMethod: "browser"`). Accepts `--method auto` or `browser` only (rejects `desktop`, `accessibility`, `projection`, and `webview` with `ERR_INVALID_PAYLOAD`).
 - **DOM & Shadow DOM Inspection (`ui_tree`):** Walks visible top-level DOM elements and open `shadowRoot` trees (`all_frames: false`, so cross-origin iframes are excluded).
 - **Input & Tab Controls:**
   - Dispatches synthetic DOM pointer/mouse/wheel/touch/keyboard events (`tap`, `click`, `move`, `scroll`, `long_press`, `swipe`, `pinch`, `gesture`, `multi_tap`, `joystick`, `two_finger_swipe`, `rotate`, `combo`, `type`, `key`). Note synthetic page events carry `isTrusted: false`.
@@ -581,9 +581,9 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 
 ---
 
-## 11. Milestone Status (`v1.0.1`) & Post-v1.0.1 Roadmap
+## 11. Milestone Status (`v1.0.0`) & Post-v1.0.0 Roadmap
 
-### Implemented in `v1.0.1`
+### Implemented in `v1.0.0`
 - **CLI (`cli/`):** Pure Node.js ESM multi-device server (`serve`, `pair`, `devices`, `status`, `stop`) and 29 remote CLI commands/shorthands (`34` CLI commands total mapping to `29` wire `DEVICE_COMMANDS` and `17` error codes across `5` `SUPPORTED_PLATFORMS`).
 - **Browser Extension (`extension/`):** Zero-dependency Chromium Manifest V3 extension (`OmniPilot Browser Bridge`) with DOM + Shadow DOM coordinate mapping, `OffscreenCanvas` HiDPI viewport normalization, synthetic pointer/keyboard/multi-touch dispatch, native `chrome.tabs` navigation & `windows`/`browser` controls, opt-in `allowEval` + popup approval card, and Pause/Disconnect controls.
 - **Desktop (`desktop/`):** Pure Go `1.24` companion agents implementing native Win32/COM, Linux X11/Wayland/AT-SPI2, and macOS CGo/Apple framework automation, human motion/timing (`desktop/internal/human/motion.go`), concurrent joystick button scheduling (`joystick_scheduler.go`), root-jailed files, gated shell (`--allow-shell`), and instant mid-command pause cancellation (`Gate.PauseChan()`).
@@ -591,7 +591,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 - **CI/CD (`.github/workflows/`):** Automated 5-platform verification and `v*` release packaging across CLI, Browser Extension, Desktop (5 targets), and Android (`.apk` + `.aab`).
 - **Agent Skill & Multi-File Docs (`.agents/skills/omnipilot/`, `docs/`):** `agentskills.io`-compliant `SKILL.md` + `references/` (zero `.py` files) alongside dedicated guides for Getting Started, AI Agents, CLI Reference, Android, Desktop/Browser, and Troubleshooting/Security.
 
-### Post-v1.0.1 Roadmap (Not Yet Implemented)
+### Post-v1.0.0 Roadmap (Not Yet Implemented)
 - Cross-origin iframe UI/input coordination (`all_frames` frame bridge) and Firefox / Safari WebExtension distribution for `extension/`.
 - Optional npm registry publishing / Homebrew tap packaging alongside GitHub Release archives.
 - Native Linux X11/Wayland input/AT-SPI2 integration and global hotkey listener without external desktop CLI tool dependencies.

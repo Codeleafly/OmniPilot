@@ -51,7 +51,7 @@ omnic swipe --x1 540 --y1 1700 --x2 540 --y2 500 --duration 350 --curve 120 --hu
 omnic drag --x1 200 --y1 300 --x2 650 --y2 300 --duration 400 --target windows --json
 
 # Type & Key / Hotkey
-omnic type --text "OmniPilot v1.0.1" --clear --submit --mode step --human --target browser --json
+omnic type --text "OmniPilot v1.0.0" --clear --submit --mode step --human --target browser --json
 omnic hotkey --keys CTRL+SHIFT+T --target browser --json
 omnic key --key BACK --target android --json
 

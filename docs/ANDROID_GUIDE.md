@@ -1,6 +1,6 @@
-# Android Companion Guide (`dev.omnipilot.app` v1.0.1)
+# Android Companion Guide (`dev.omnipilot.app` v1.0.0)
 
-OmniPilot for Android (`minSdk = 26` / Android 8.0, `targetSdk = 35` / Android 15) provides **Native Android OS Automation without ADB, Shizuku, or root** via `AccessibilityService`, an optional `OmniPilotImeService` keyboard, `MediaProjection` + `AudioPlaybackCapture`, and flavor-isolated file access.
+OmniPilot for Android (`minSdk = 26` / Android 8.0, `targetSdk = 35` / Android 15, `versionCode = 3` / `ANDROID_VERSION_CODE`, `versionName = "1.0.0"`) provides **Native Android OS Automation without ADB, Shizuku, or root** via `AccessibilityService`, an optional `OmniPilotImeService` keyboard, `MediaProjection` + `AudioPlaybackCapture`, and flavor-isolated file access.
 
 ---
 
@@ -17,7 +17,7 @@ OmniPilot for Android (`minSdk = 26` / Android 8.0, `targetSdk = 35` / Android 1
 | **Microphone Audio (`audio --source mic`)** | `RECORD_AUDIO` |
 | **Files (`files ls/read/write/mkdir`)** | `github`: `MANAGE_EXTERNAL_STORAGE`; `play`: SAF folder picker |
 
-Desktop/browser-only commands (`windows`, `browser`, `shell`) return `ERR_UNSUPPORTED` on Android. `open-url` enforces `http://` and `https://` URLs and launches via `Intent.ACTION_VIEW`.
+Desktop/browser-only commands (`windows`, `browser`, `shell`) return `ERR_UNSUPPORTED` on Android. `screenshot --method` accepts `auto`, `accessibility`, or `projection` (rejecting `desktop`, `browser`, and `webview` with `ERR_INVALID_PAYLOAD`). `open-url` enforces `http://` and `https://` URLs and launches via `Intent.ACTION_VIEW`.
 
 ---
 
@@ -47,3 +47,8 @@ When sideloading `app-github-release.apk` on Android 13+, the OS hides the Acces
 | :--- | :--- | :--- | :--- |
 | **`github`** | `app-github-release.apk` | `MANAGE_EXTERNAL_STORAGE` (full `/sdcard/` access) | `android/app/src/github/` |
 | **`play`** | `app-play-release.aab` | **None** — Scoped Storage / SAF (`ACTION_OPEN_DOCUMENT_TREE`) | `android/app/src/play/` |
+
+### Persistent Signing (`ci.yml` & `release.yml`)
+- **Versioning (`android/app/build.gradle.kts`):** `versionCode = 3` (overridable via `ANDROID_VERSION_CODE`), `versionName = "1.0.0"`.
+- **Release Signing (`.github/workflows/release.yml`):** Requires GitHub Actions Secrets `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (wired to `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) to sign `:app:assembleGithubRelease` (`.apk`) and `:app:bundlePlayRelease` (`.aab`), and verifies the release APK certificate with `apksigner`.
+- **Persistent CI Debug Signing (`.github/workflows/ci.yml`):** When `ANDROID_DEBUG_KEYSTORE_BASE64`, `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, and `DEBUG_KEY_PASSWORD` secrets are configured, CI wires `ANDROID_DEBUG_KEYSTORE_*` to Gradle's `ciDebug` signing config so `app-github-debug.apk` keeps a stable certificate across CI builds (falling back to the default debug keystore on fork PRs).

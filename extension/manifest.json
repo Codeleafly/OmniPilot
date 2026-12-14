@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "OmniPilot Browser Bridge",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Zero-dependency remote browser automation bridge for OmniPilot (tabs, DOM UI map, screenshots, pointer/keyboard input, and gated page evaluation).",
   "icons": {
     "16": "icons/icon16.png",

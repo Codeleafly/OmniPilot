@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  APP_VERSION,
   BINARY_CHUNK_SIZE,
   BinaryFrameCodec,
   ERROR_CODES,
@@ -197,6 +198,7 @@ test('URL restriction, navigable URL checks, browser detection, and MV3 manifest
 
   const manifest = JSON.parse(await fs.readFile(path.join(EXTENSION_DIR, 'manifest.json'), 'utf8'));
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, APP_VERSION);
   assert.equal(manifest.background?.type, 'module');
   assert.equal(manifest.background?.service_worker, 'src/background.js');
   for (const iconPath of Object.values(manifest.icons)) {
