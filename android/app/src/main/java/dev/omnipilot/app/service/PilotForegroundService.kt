@@ -36,12 +36,6 @@ import dev.omnipilot.app.accessibility.ComboStepExecutor
 import dev.omnipilot.app.accessibility.GestureEngine
 import dev.omnipilot.app.accessibility.KeyFallbackResult
 import dev.omnipilot.app.accessibility.PilotAccessibilityService
-import dev.omnipilot.app.browser.AutomationMode
-import dev.omnipilot.app.browser.CommandRouter
-import dev.omnipilot.app.browser.ExecutionTarget
-import dev.omnipilot.app.browser.WebViewTabManager
-import dev.omnipilot.app.browser.WebViewTargetNotFoundException
-import dev.omnipilot.app.browser.WebViewUserDeniedException
 import dev.omnipilot.app.capture.AudioBlockedException
 import dev.omnipilot.app.capture.InternalAudioRecorder
 import dev.omnipilot.app.capture.MediaProjectionRequiredException
@@ -157,12 +151,6 @@ class PilotForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
-        val prefs = getSharedPreferences("omnipilot_ui", Context.MODE_PRIVATE)
-        val savedMode = AutomationMode.fromWireName(
-            prefs.getString("automation_mode", AutomationMode.AUTO.wireName),
-        )
-        SafetyGate.setAutomationMode(savedMode)
-        WebViewTabManager.init(applicationContext)
         wsClient = PilotWsClient(this) { id, command, params, uploadedBytes ->
             executeRemoteCommand(id, command, params, uploadedBytes)
         }
@@ -196,16 +184,6 @@ class PilotForegroundService : Service() {
                 pushDeviceStatus()
             }
         }
-        serviceScope.launch {
-            SafetyGate.automationMode.collectLatest {
-                pushDeviceStatus()
-            }
-        }
-        serviceScope.launch {
-            SafetyGate.allowBrowserEval.collectLatest {
-                pushDeviceStatus()
-            }
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -234,7 +212,6 @@ class PilotForegroundService : Service() {
                 if (paused) {
                     SafetyGate.cancelPendingConfirmation()
                     cancelConfirmationNotification()
-                    WebViewTabManager.abortPendingActions()
                 }
                 SafetyGate.recordLog(if (paused) "Paused by user" else "Resumed by user", true)
                 if (isForegroundStarted) {
@@ -293,7 +270,6 @@ class PilotForegroundService : Service() {
     override fun onDestroy() {
         wsClient.disconnect(clearCredentials = true)
         ScreenCaptureManager.releaseProjection()
-        WebViewTabManager.destroyAll()
         SafetyGate.cancelPendingConfirmation()
         cancelConfirmationNotification()
         _connectionStatus.value = ConnectionUiStatus()
@@ -305,7 +281,6 @@ class PilotForegroundService : Service() {
     private fun shutdownService() {
         wsClient.disconnect(clearCredentials = true)
         ScreenCaptureManager.releaseProjection()
-        WebViewTabManager.destroyAll()
         SafetyGate.cancelPendingConfirmation()
         cancelConfirmationNotification()
         _connectionStatus.value = ConnectionUiStatus()
@@ -488,8 +463,6 @@ class PilotForegroundService : Service() {
             true
         }
         val audioOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val mode = SafetyGate.automationMode.value
-        val webviewEnabled = mode != AutomationMode.NATIVE_ONLY
         return PermissionsState(
             accessibility = PilotAccessibilityService.instance != null,
             mediaProjection = ScreenCaptureManager.hasProjection.value,
@@ -498,10 +471,6 @@ class PilotForegroundService : Service() {
             notification = notifOk,
             imeEnabled = OmniPilotImeService.isImeEnabled(this),
             imeActive = isImeEffectivelyActive(),
-            webview = webviewEnabled,
-            browser = webviewEnabled,
-            evalAllowed = SafetyGate.allowBrowserEval.value,
-            automationMode = mode.wireName,
         )
     }
 
@@ -510,53 +479,22 @@ class PilotForegroundService : Service() {
         return bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
     }
 
-    private fun resolveActiveTargetName(): String? {
-        val accPkg = PilotAccessibilityService.instance?.getCurrentPackage()
-        if (!accPkg.isNullOrBlank() && SafetyGate.automationMode.value != AutomationMode.WEBVIEW_ONLY) {
-            return accPkg
-        }
-        val wvState = WebViewTabManager.uiState.value
-        val activeTab = wvState.tabs.firstOrNull { it.id == wvState.activeTabId } ?: wvState.tabs.firstOrNull()
-        return activeTab?.url?.takeIf { it.isNotBlank() } ?: accPkg
-    }
-
     private fun pushDeviceStatus() {
         val screen = ScreenCaptureManager.getScreenInfo(this)
         val imeActive = isImeEffectivelyActive()
-        val mode = SafetyGate.automationMode.value
         val msg = DeviceStatusMsg(
             paused = SafetyGate.isPaused.value,
             permissions = collectPermissionsState(),
             screen = screen,
-            activePackage = resolveActiveTargetName(),
+            activePackage = PilotAccessibilityService.instance?.getCurrentPackage(),
             batteryLevel = getBatteryLevel(),
             sdkInt = Build.VERSION.SDK_INT,
             deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
             appVersion = BuildConfig.VERSION_NAME,
             flavor = BuildConfig.FLAVOR_NAME,
-            capabilities = Capabilities.android(
-                imeActive = imeActive,
-                webviewEnabled = mode != AutomationMode.NATIVE_ONLY,
-            ),
+            capabilities = Capabilities.android(imeActive = imeActive),
         )
         wsClient.sendDeviceStatus(msg)
-    }
-
-    private fun routeOrThrow(command: String, screenshotMethod: String = "auto"): ExecutionTarget {
-        val accActive = PilotAccessibilityService.instance != null
-        val decision = CommandRouter.resolve(
-            command = command,
-            mode = SafetyGate.automationMode.value,
-            accessibilityActive = accActive,
-            screenshotMethod = screenshotMethod,
-        )
-        return when (decision.target) {
-            ExecutionTarget.WEBVIEW, ExecutionTarget.NATIVE -> decision.target
-            ExecutionTarget.UNSUPPORTED -> throw UnsupportedOperationException(
-                decision.reason ?: "Command '$command' is not supported in current mode.",
-            )
-            ExecutionTarget.ACCESSIBILITY_REQUIRED -> throw AccessibilityDisabledException()
-        }
     }
 
     private suspend fun executeRemoteCommand(
@@ -582,10 +520,6 @@ class PilotForegroundService : Service() {
                     val imeEnabled = OmniPilotImeService.isImeEnabled(this)
                     val imeSelected = OmniPilotImeService.isImeSelected(this)
                     val imeActive = isImeEffectivelyActive()
-                    val mode = SafetyGate.automationMode.value
-                    val webviewEnabled = mode != AutomationMode.NATIVE_ONLY
-                    val wvState = WebViewTabManager.uiState.value
-                    val activeTab = wvState.tabs.firstOrNull { it.id == wvState.activeTabId } ?: wvState.tabs.firstOrNull()
                     buildJsonObject {
                         put("deviceName", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
                         put("manufacturer", Build.MANUFACTURER)
@@ -596,39 +530,20 @@ class PilotForegroundService : Service() {
                         put("flavor", BuildConfig.FLAVOR_NAME)
                         put("appVersion", BuildConfig.VERSION_NAME)
                         put("batteryLevel", getBatteryLevel())
-                        put("activePackage", resolveActiveTargetName() ?: "")
-                        put("activeWindow", activeTab?.title ?: "")
-                        put("activeUrl", activeTab?.url ?: "")
+                        put("activePackage", PilotAccessibilityService.instance?.getCurrentPackage() ?: "")
                         put("paused", SafetyGate.isPaused.value)
                         put("imeEnabled", imeEnabled)
                         put("imeSelected", imeSelected)
                         put("imeActive", imeActive)
-                        put("webview", webviewEnabled)
-                        put("browser", webviewEnabled)
-                        put("evalAllowed", SafetyGate.allowBrowserEval.value)
-                        put("automationMode", mode.wireName)
                         put(
                             "capabilities",
                             ProtocolJson.json.encodeToJsonElement(
-                                Capabilities.android(imeActive = imeActive, webviewEnabled = webviewEnabled),
+                                Capabilities.android(imeActive = imeActive),
                             ),
                         )
                         put("screen", ProtocolJson.json.encodeToJsonElement(screen))
                         put("permissions", ProtocolJson.json.encodeToJsonElement(collectPermissionsState()))
                     }
-                }
-
-                "browser" -> {
-                    routeOrThrow("browser")
-                    val req = CommandValidator.parseBrowser(params)
-                    WebViewTabManager.executeBrowserCommand(
-                        context = this,
-                        req = req,
-                        onConfirmPost = { confirmId, title, desc ->
-                            postConfirmationNotification(confirmId, title, desc)
-                        },
-                        onConfirmDismiss = { cancelConfirmationNotification() },
-                    )
                 }
 
                 "ui_tree" -> {
@@ -637,311 +552,215 @@ class PilotForegroundService : Service() {
                     } else {
                         CommandValidator.optBoolean(params, "includeAll", false)
                     }
-                    if (routeOrThrow("ui_tree") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.getUiTree(this, includeAll)
-                    } else {
-                        val acc = requireAccessibility()
-                        val elements = acc.dumpUiTree(includeAll)
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        buildJsonObject {
-                            put("timestamp", Instant.now().toString())
-                            put("screen", ProtocolJson.json.encodeToJsonElement(screen))
-                            put("activePackage", acc.getCurrentPackage() ?: "")
-                            put("elementCount", elements.size)
-                            put("elements", ProtocolJson.json.encodeToJsonElement(elements))
-                        }
+                    val acc = requireAccessibility()
+                    val elements = acc.dumpUiTree(includeAll)
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    buildJsonObject {
+                        put("timestamp", Instant.now().toString())
+                        put("screen", ProtocolJson.json.encodeToJsonElement(screen))
+                        put("activePackage", acc.getCurrentPackage() ?: "")
+                        put("elementCount", elements.size)
+                        put("elements", ProtocolJson.json.encodeToJsonElement(elements))
                     }
                 }
 
                 "screenshot" -> {
                     val req = CommandValidator.parseScreenshot(params)
-                    if (routeOrThrow("screenshot", req.method) == ExecutionTarget.WEBVIEW) {
-                        val captured = WebViewTabManager.captureScreenshot(
-                            context = this,
-                            includeUi = req.includeUi,
-                            includeAll = SafetyGate.includeNonInteractiveNodes.value,
-                        )
-                        val sha256 = HmacAuth.sha256Hex(captured.pngBytes)
-                        val totalChunks = wsClient.sendBinaryPayload(
-                            id = id,
-                            kind = "screenshot",
-                            mime = "image/png",
-                            bytes = captured.pngBytes,
-                            sha256 = sha256,
-                        )
-                        buildJsonObject {
-                            put("timestamp", Instant.now().toString())
-                            put("screen", ProtocolJson.json.encodeToJsonElement(captured.screen))
-                            put("activePackage", captured.activePackage)
-                            put("activeWindow", captured.activeWindow)
-                            put("url", captured.url)
-                            put("captureMethod", "webview")
-                            put("elementCount", captured.elements.size)
-                            put("elements", ProtocolJson.json.encodeToJsonElement(captured.elements))
-                            put("hasBinary", true)
-                            put("totalChunks", totalChunks)
-                            put("sha256", sha256)
-                        }
+                    val acc = PilotAccessibilityService.instance
+                    if ((req.includeUi || req.method == "accessibility") && acc == null) {
+                        throw AccessibilityDisabledException()
+                    }
+                    val captured = ScreenCaptureManager.capturePng(this, req.method, acc)
+                    val elements = if (req.includeUi && acc != null) {
+                        acc.dumpUiTree(SafetyGate.includeNonInteractiveNodes.value)
                     } else {
-                        val acc = PilotAccessibilityService.instance
-                        if ((req.includeUi || req.method == "accessibility") && acc == null) {
-                            throw AccessibilityDisabledException()
-                        }
-                        val captured = ScreenCaptureManager.capturePng(this, req.method, acc)
-                        val elements = if (req.includeUi && acc != null) {
-                            acc.dumpUiTree(SafetyGate.includeNonInteractiveNodes.value)
-                        } else {
-                            emptyList()
-                        }
-                        val sha256 = HmacAuth.sha256Hex(captured.pngBytes)
-                        val totalChunks = wsClient.sendBinaryPayload(
-                            id = id,
-                            kind = "screenshot",
-                            mime = "image/png",
-                            bytes = captured.pngBytes,
-                            sha256 = sha256,
-                        )
-                        buildJsonObject {
-                            put("timestamp", Instant.now().toString())
-                            put("screen", ProtocolJson.json.encodeToJsonElement(captured.screen))
-                            put("activePackage", acc?.getCurrentPackage() ?: "")
-                            put("captureMethod", captured.method)
-                            put("elementCount", elements.size)
-                            put("elements", ProtocolJson.json.encodeToJsonElement(elements))
-                            put("hasBinary", true)
-                            put("totalChunks", totalChunks)
-                            put("sha256", sha256)
-                        }
+                        emptyList()
+                    }
+                    val sha256 = HmacAuth.sha256Hex(captured.pngBytes)
+                    val totalChunks = wsClient.sendBinaryPayload(
+                        id = id,
+                        kind = "screenshot",
+                        mime = "image/png",
+                        bytes = captured.pngBytes,
+                        sha256 = sha256,
+                    )
+                    buildJsonObject {
+                        put("timestamp", Instant.now().toString())
+                        put("screen", ProtocolJson.json.encodeToJsonElement(captured.screen))
+                        put("activePackage", acc?.getCurrentPackage() ?: "")
+                        put("captureMethod", captured.method)
+                        put("elementCount", elements.size)
+                        put("elements", ProtocolJson.json.encodeToJsonElement(elements))
+                        put("hasBinary", true)
+                        put("totalChunks", totalChunks)
+                        put("sha256", sha256)
                     }
                 }
 
                 "tap", "long_press" -> {
                     val req = CommandValidator.parseTap(params, isLongPress = command == "long_press")
-                    if (routeOrThrow(command) == ExecutionTarget.WEBVIEW) {
-                        val payload = buildJsonObject {
-                            put("x", req.x)
-                            put("y", req.y)
-                            put("durationMs", req.durationMs)
-                            put("human", req.human)
-                            if (req.jitter != null) put("jitter", req.jitter)
-                        }
-                        WebViewTabManager.dispatchDomCommand(this, command, payload)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.tap(acc, req.x, req.y, req.durationMs, screen.width, screen.height, req.human, req.jitter)
-                        buildJsonObject { put("dispatched", ok); put("x", req.x); put("y", req.y) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.tap(acc, req.x, req.y, req.durationMs, screen.width, screen.height, req.human, req.jitter)
+                    buildJsonObject { put("dispatched", ok); put("x", req.x); put("y", req.y) }
                 }
 
                 "click" -> {
                     val req = CommandValidator.parseClick(params)
-                    if (routeOrThrow("click") == ExecutionTarget.WEBVIEW) {
-                        val payload = buildJsonObject {
-                            put("x", req.x)
-                            put("y", req.y)
-                            put("button", req.button)
-                            put("clicks", req.clicks)
-                            put("durationMs", req.durationMs)
-                            put("human", req.human)
-                            if (req.jitter != null) put("jitter", req.jitter)
-                        }
-                        WebViewTabManager.dispatchDomCommand(this, "click", payload)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.click(
-                            service = acc,
-                            x = req.x,
-                            y = req.y,
-                            button = req.button,
-                            clicks = req.clicks,
-                            durationMs = req.durationMs,
-                            screenWidth = screen.width,
-                            screenHeight = screen.height,
-                            human = req.human,
-                            jitter = req.jitter,
-                        )
-                        buildJsonObject {
-                            put("dispatched", ok)
-                            put("x", req.x)
-                            put("y", req.y)
-                            put("button", req.button)
-                            put("clicks", req.clicks)
-                        }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.click(
+                        service = acc,
+                        x = req.x,
+                        y = req.y,
+                        button = req.button,
+                        clicks = req.clicks,
+                        durationMs = req.durationMs,
+                        screenWidth = screen.width,
+                        screenHeight = screen.height,
+                        human = req.human,
+                        jitter = req.jitter,
+                    )
+                    buildJsonObject {
+                        put("dispatched", ok)
+                        put("x", req.x)
+                        put("y", req.y)
+                        put("button", req.button)
+                        put("clicks", req.clicks)
                     }
                 }
 
                 "move" -> {
                     val req = CommandValidator.parseMove(params)
-                    if (routeOrThrow("move") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "move", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val (ok, tx, ty) = executeMove(acc, req.x, req.y, req.waypoints)
-                        buildJsonObject { put("dispatched", ok); put("x", tx); put("y", ty) }
-                    }
+                    val acc = requireAccessibility()
+                    val (ok, tx, ty) = executeMove(acc, req.x, req.y, req.waypoints)
+                    buildJsonObject { put("dispatched", ok); put("x", tx); put("y", ty) }
                 }
 
                 "scroll" -> {
                     val req = CommandValidator.parseScroll(params)
-                    if (routeOrThrow("scroll") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "scroll", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.scroll(
-                            service = acc,
-                            x = req.x,
-                            y = req.y,
-                            direction = req.direction,
-                            amount = req.amount,
-                            dx = req.dx,
-                            dy = req.dy,
-                            durationMs = req.durationMs,
-                            screenWidth = screen.width,
-                            screenHeight = screen.height,
-                            human = req.human,
-                        )
-                        buildJsonObject { put("dispatched", ok) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.scroll(
+                        service = acc,
+                        x = req.x,
+                        y = req.y,
+                        direction = req.direction,
+                        amount = req.amount,
+                        dx = req.dx,
+                        dy = req.dy,
+                        durationMs = req.durationMs,
+                        screenWidth = screen.width,
+                        screenHeight = screen.height,
+                        human = req.human,
+                    )
+                    buildJsonObject { put("dispatched", ok) }
                 }
 
                 "swipe" -> {
                     val req = CommandValidator.parseSwipe(params)
-                    if (routeOrThrow("swipe") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "swipe", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.swipe(
-                            service = acc,
-                            x1 = req.x1,
-                            y1 = req.y1,
-                            x2 = req.x2,
-                            y2 = req.y2,
-                            durationMs = req.durationMs,
-                            screenWidth = screen.width,
-                            screenHeight = screen.height,
-                            human = req.human,
-                            curve = req.curve,
-                            jitter = req.jitter,
-                            holdStartMs = req.holdStartMs,
-                            holdEndMs = req.holdEndMs,
-                        )
-                        buildJsonObject { put("dispatched", ok) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.swipe(
+                        service = acc,
+                        x1 = req.x1,
+                        y1 = req.y1,
+                        x2 = req.x2,
+                        y2 = req.y2,
+                        durationMs = req.durationMs,
+                        screenWidth = screen.width,
+                        screenHeight = screen.height,
+                        human = req.human,
+                        curve = req.curve,
+                        jitter = req.jitter,
+                        holdStartMs = req.holdStartMs,
+                        holdEndMs = req.holdEndMs,
+                    )
+                    buildJsonObject { put("dispatched", ok) }
                 }
 
                 "pinch" -> {
                     val req = CommandValidator.parsePinch(params)
-                    if (routeOrThrow("pinch") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "pinch", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.pinch(acc, req.x, req.y, req.scale, req.spread, req.durationMs, screen.width, screen.height, req.human)
-                        buildJsonObject { put("dispatched", ok); put("scale", req.scale) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.pinch(acc, req.x, req.y, req.scale, req.spread, req.durationMs, screen.width, screen.height, req.human)
+                    buildJsonObject { put("dispatched", ok); put("scale", req.scale) }
                 }
 
                 "gesture" -> {
                     val (strokes, segments) = CommandValidator.parseGesture(params)
-                    if (routeOrThrow("gesture") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "gesture", params)
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    if (segments != null) {
+                        val ok = GestureEngine.customGestureSegments(acc, segments, screen.width, screen.height)
+                        buildJsonObject { put("dispatched", ok); put("segmentCount", segments.size) }
                     } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        if (segments != null) {
-                            val ok = GestureEngine.customGestureSegments(acc, segments, screen.width, screen.height)
-                            buildJsonObject { put("dispatched", ok); put("segmentCount", segments.size) }
-                        } else {
-                            val ok = GestureEngine.customGesture(acc, strokes!!, screen.width, screen.height)
-                            buildJsonObject { put("dispatched", ok); put("strokeCount", strokes.size) }
-                        }
+                        val ok = GestureEngine.customGesture(acc, strokes!!, screen.width, screen.height)
+                        buildJsonObject { put("dispatched", ok); put("strokeCount", strokes.size) }
                     }
                 }
 
                 "multi_tap" -> {
                     val req = CommandValidator.parseMultiTap(params)
-                    if (routeOrThrow("multi_tap") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "multi_tap", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.multiTap(acc, req.points, req.durationMs, req.staggerMs, req.human, req.jitter, screen.width, screen.height)
-                        buildJsonObject { put("dispatched", ok); put("fingerCount", req.points.size) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.multiTap(acc, req.points, req.durationMs, req.staggerMs, req.human, req.jitter, screen.width, screen.height)
+                    buildJsonObject { put("dispatched", ok); put("fingerCount", req.points.size) }
                 }
 
                 "joystick" -> {
                     val req = CommandValidator.parseJoystick(params)
-                    if (routeOrThrow("joystick") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "joystick", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.joystick(
-                            service = acc,
-                            x = req.x,
-                            y = req.y,
-                            angleDeg = req.angle,
-                            distance = req.distance,
-                            dx = req.dx,
-                            dy = req.dy,
-                            waypoints = req.waypoints,
-                            moveMs = req.moveMs,
-                            holdMs = req.holdMs,
-                            buttons = req.buttons,
-                            human = req.human,
-                            jitter = req.jitter,
-                            screenWidth = screen.width,
-                            screenHeight = screen.height,
-                        )
-                        buildJsonObject { put("dispatched", ok); put("buttonCount", req.buttons.size) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.joystick(
+                        service = acc,
+                        x = req.x,
+                        y = req.y,
+                        angleDeg = req.angle,
+                        distance = req.distance,
+                        dx = req.dx,
+                        dy = req.dy,
+                        waypoints = req.waypoints,
+                        moveMs = req.moveMs,
+                        holdMs = req.holdMs,
+                        buttons = req.buttons,
+                        human = req.human,
+                        jitter = req.jitter,
+                        screenWidth = screen.width,
+                        screenHeight = screen.height,
+                    )
+                    buildJsonObject { put("dispatched", ok); put("buttonCount", req.buttons.size) }
                 }
 
                 "two_finger_swipe" -> {
                     val req = CommandValidator.parseTwoFingerSwipe(params)
-                    if (routeOrThrow("two_finger_swipe") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "two_finger_swipe", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.twoFingerSwipe(acc, req.x1, req.y1, req.x2, req.y2, req.spacing, req.durationMs, req.human, req.jitter, screen.width, screen.height)
-                        buildJsonObject { put("dispatched", ok); put("spacing", req.spacing) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.twoFingerSwipe(acc, req.x1, req.y1, req.x2, req.y2, req.spacing, req.durationMs, req.human, req.jitter, screen.width, screen.height)
+                    buildJsonObject { put("dispatched", ok); put("spacing", req.spacing) }
                 }
 
                 "rotate" -> {
                     val req = CommandValidator.parseRotate(params)
-                    if (routeOrThrow("rotate") == ExecutionTarget.WEBVIEW) {
-                        WebViewTabManager.dispatchDomCommand(this, "rotate", params)
-                    } else {
-                        val acc = requireAccessibility()
-                        val screen = ScreenCaptureManager.getScreenInfo(this)
-                        val ok = GestureEngine.rotate(acc, req.x, req.y, req.angle, req.radius, req.startAngle, req.durationMs, req.human, screen.width, screen.height)
-                        buildJsonObject { put("dispatched", ok); put("angle", req.angle) }
-                    }
+                    val acc = requireAccessibility()
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val ok = GestureEngine.rotate(acc, req.x, req.y, req.angle, req.radius, req.startAngle, req.durationMs, req.human, screen.width, screen.height)
+                    buildJsonObject { put("dispatched", ok); put("angle", req.angle) }
                 }
 
                 "combo" -> {
                     val repeat = CommandValidator.optInt(params, "repeat", 1, 20) ?: 1
                     val items = CommandValidator.parseCombo(params)
-                    val target = routeOrThrow("combo")
+                    val acc = requireAccessibility()
                     val screen = ScreenCaptureManager.getScreenInfo(this)
                     val runResult = ComboRunner.execute(
                         items = items,
                         isPausedFlow = SafetyGate.isPaused,
                         executor = object : ComboStepExecutor {
                             override suspend fun executeStep(step: ComboStepSpec): Boolean {
-                                if (target == ExecutionTarget.WEBVIEW) {
-                                    return executeWebViewComboStep(step)
-                                }
                                 return when (step.type) {
                                     "tap" -> GestureEngine.tap(
-                                        requireAccessibility(),
+                                        acc,
                                         step.x!!,
                                         step.y!!,
                                         step.durationMs ?: 50L,
@@ -953,7 +772,7 @@ class PilotForegroundService : Service() {
                                     "click" -> {
                                         val btn = step.button ?: "left"
                                         GestureEngine.click(
-                                            service = requireAccessibility(),
+                                            service = acc,
                                             x = step.x!!,
                                             y = step.y!!,
                                             button = btn,
@@ -966,13 +785,13 @@ class PilotForegroundService : Service() {
                                         )
                                     }
                                     "move" -> executeMove(
-                                        requireAccessibility(),
+                                        acc,
                                         step.x,
                                         step.y,
                                         step.waypoints,
                                     ).first
                                     "scroll" -> GestureEngine.scroll(
-                                        service = requireAccessibility(),
+                                        service = acc,
                                         x = step.x,
                                         y = step.y,
                                         direction = step.direction,
@@ -985,7 +804,7 @@ class PilotForegroundService : Service() {
                                         human = step.human,
                                     )
                                     "swipe" -> GestureEngine.swipe(
-                                        service = requireAccessibility(),
+                                        service = acc,
                                         x1 = step.x1!!,
                                         y1 = step.y1!!,
                                         x2 = step.x2!!,
@@ -1000,7 +819,7 @@ class PilotForegroundService : Service() {
                                         holdEndMs = step.holdEndMs ?: 0L,
                                     )
                                     "multi_tap" -> GestureEngine.multiTap(
-                                        requireAccessibility(),
+                                        acc,
                                         step.points!!,
                                         step.durationMs ?: 50L,
                                         step.staggerMs,
@@ -1038,7 +857,7 @@ class PilotForegroundService : Service() {
                                         ).first
                                     }
                                     "joystick" -> GestureEngine.joystick(
-                                        service = requireAccessibility(),
+                                        service = acc,
                                         x = step.x!!,
                                         y = step.y!!,
                                         angleDeg = step.angle,
@@ -1069,52 +888,35 @@ class PilotForegroundService : Service() {
 
                 "type" -> {
                     val req = CommandValidator.parseType(params)
-                    if (routeOrThrow("type") == ExecutionTarget.WEBVIEW) {
-                        val payload = buildJsonObject {
-                            put("text", req.text)
-                            put("clear", req.clear)
-                            put("submit", req.submit)
-                            put("mode", req.mode)
-                            put("delayMs", req.delayMs)
-                            put("human", req.human)
-                        }
-                        WebViewTabManager.dispatchDomCommand(this, "type", payload)
-                    } else {
-                        val (ok, method) = executeType(
-                            text = req.text,
-                            clear = req.clear,
-                            submit = req.submit,
-                            mode = req.mode,
-                            delayMs = req.delayMs,
-                            human = req.human,
-                        )
-                        buildJsonObject {
-                            put("typed", ok)
-                            put("length", req.text.length)
-                            put("mode", req.mode)
-                            put("method", method)
-                        }
+                    val (ok, method) = executeType(
+                        text = req.text,
+                        clear = req.clear,
+                        submit = req.submit,
+                        mode = req.mode,
+                        delayMs = req.delayMs,
+                        human = req.human,
+                    )
+                    buildJsonObject {
+                        put("typed", ok)
+                        put("length", req.text.length)
+                        put("mode", req.mode)
+                        put("method", method)
                     }
                 }
 
                 "key" -> {
                     val req = CommandValidator.parseKey(params)
-                    if (routeOrThrow("key") == ExecutionTarget.WEBVIEW) {
-                        executeWebViewKey(req)
-                    } else {
-                        val ok = executeKey(req)
-                        buildJsonObject {
-                            put("performed", ok)
-                            put("key", req.canonical)
-                            put("action", req.action)
-                            put("repeat", req.repeat)
-                        }
+                    val ok = executeKey(req)
+                    buildJsonObject {
+                        put("performed", ok)
+                        put("key", req.canonical)
+                        put("action", req.action)
+                        put("repeat", req.repeat)
                     }
                 }
 
                 "launch" -> {
                     val req = CommandValidator.parseLaunch(params)
-                    routeOrThrow("launch")
                     val launchIntent = when {
                         req.component != null -> {
                             val cn = ComponentName.unflattenFromString(req.component)
@@ -1136,25 +938,16 @@ class PilotForegroundService : Service() {
 
                 "open_url" -> {
                     val url = CommandValidator.parseOpenUrl(params)
-                    if (routeOrThrow("open_url") == ExecutionTarget.WEBVIEW) {
-                        val tab = WebViewTabManager.openUrl(this, url)
-                        buildJsonObject {
-                            put("opened", url)
-                            put("tabId", tab.id)
-                            put("target", "webview")
-                        }
-                    } else {
-                        val uri = Uri.parse(url)
-                        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        try {
-                            (PilotAccessibilityService.instance ?: this).startActivity(viewIntent)
-                        } catch (e: ActivityNotFoundException) {
-                            throw IllegalArgumentException("No app available to open URL: $url", e)
-                        }
-                        buildJsonObject { put("opened", url) }
+                    val uri = Uri.parse(url)
+                    val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
+                    try {
+                        (PilotAccessibilityService.instance ?: this).startActivity(viewIntent)
+                    } catch (e: ActivityNotFoundException) {
+                        throw IllegalArgumentException("No app available to open URL: $url", e)
+                    }
+                    buildJsonObject { put("opened", url) }
                 }
 
                 "clipboard" -> {
@@ -1258,9 +1051,9 @@ class PilotForegroundService : Service() {
                     buildJsonObject { put("path", path); put("created", created) }
                 }
 
-                "windows", "shell" -> {
+                "windows", "browser", "shell" -> {
                     throw UnsupportedOperationException(
-                        "Desktop window/shell commands are not supported on Android (zero-ADB policy).",
+                        "Desktop window/browser/shell commands are not supported on Android.",
                     )
                 }
 
@@ -1280,10 +1073,7 @@ class PilotForegroundService : Service() {
                 is MediaProjectionRequiredException -> ErrorCodes.ERR_MEDIA_PROJECTION_REQUIRED
                 is AudioBlockedException -> ErrorCodes.ERR_AUDIO_BLOCKED_BY_APP
                 is StoragePermissionException -> ErrorCodes.ERR_STORAGE_PERMISSION
-                is WebViewTargetNotFoundException -> ErrorCodes.ERR_TARGET_NOT_FOUND
-                is WebViewUserDeniedException,
-                is UserDeniedException,
-                -> ErrorCodes.ERR_USER_DENIED
+                is UserDeniedException -> ErrorCodes.ERR_USER_DENIED
                 is UnsupportedOperationException -> ErrorCodes.ERR_UNSUPPORTED
                 is SerializationException,
                 is IllegalArgumentException,
@@ -1299,50 +1089,6 @@ class PilotForegroundService : Service() {
                 error = CmdErrorDto(code, t.message ?: "Command failed"),
             )
         }
-    }
-
-    private suspend fun executeWebViewKey(req: ValidatedKey): JsonElement {
-        val combo = req.toParsedCombo()
-        val singleToken = if (combo.tokens.size == 1) combo.tokens[0] else null
-        if (singleToken != null && singleToken in KeyCodeMapper.MEDIA_KEYS) {
-            val ok = executeMediaKey(singleToken, req.action, req.repeat, req.human)
-            return buildJsonObject {
-                put("performed", ok)
-                put("key", req.canonical)
-                put("action", req.action)
-                put("repeat", req.repeat)
-            }
-        }
-        if (singleToken != null && singleToken in KeyCodeMapper.GLOBAL_ACTION_KEYS && singleToken != "BACK") {
-            if (SafetyGate.automationMode.value != AutomationMode.WEBVIEW_ONLY &&
-                PilotAccessibilityService.instance == null
-            ) {
-                throw AccessibilityDisabledException()
-            }
-            throw UnsupportedOperationException(
-                "Global Android key '${req.canonical}' is not supported in WebView mode.",
-            )
-        }
-        return WebViewTabManager.dispatchKey(this, req)
-    }
-
-    private suspend fun executeWebViewComboStep(step: ComboStepSpec): Boolean {
-        if (step.type == "key") {
-            val parsed = KeyCodeMapper.parseKeyCombo(step.key!!)
-            executeWebViewKey(
-                ValidatedKey(
-                    canonical = parsed.canonical,
-                    tokens = parsed.tokens,
-                    action = step.action ?: "press",
-                    repeat = step.repeat ?: 1,
-                    human = step.human,
-                ),
-            )
-            return true
-        }
-        val stepObj = ProtocolJson.json.encodeToJsonElement(step) as JsonObject
-        WebViewTabManager.dispatchDomCommand(this, step.type, stepObj)
-        return true
     }
 
     private suspend fun executeMove(

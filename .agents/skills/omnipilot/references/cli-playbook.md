@@ -22,7 +22,6 @@ omnic device-info --target windows --json
 ```bash
 # Paired PNG + UI JSON in ./screenshots_omniC/
 omnic screenshot --target android --out-dir ./screenshots_omniC --json
-omnic screenshot --target android --method webview --json
 omnic screenshot --target browser --json
 omnic screenshot --target windows --no-ui --name desktop_shot --json
 
@@ -41,7 +40,7 @@ omnic audio --duration 5 --source internal --target windows --json
 omnic tap --x 540 --y 1200 --human --target android --json
 omnic click --x 420 --y 310 --button right --clicks 1 --target windows --json
 
-# Smooth pointer trajectory (Desktop & Browser / Android WebView)
+# Smooth pointer trajectory (Desktop & Browser Extension)
 omnic move --waypoints '[[100,200],[280,260],[460,340]]' --duration 400 --human --target browser --json
 
 # Scroll
@@ -71,10 +70,10 @@ omnic combo --steps '[{"type":"tap","x":500,"y":900},{"type":"wait","durationMs"
 omnic windows list --target windows --json
 omnic windows focus --title "Visual Studio Code" --target windows --json
 
-# Browser tabs (Browser Extension & Android In-App WebView)
+# Browser tabs (Browser Extension only)
 omnic browser tabs --target browser --json
-omnic browser new-tab --url "https://example.com" --target android --json
-omnic browser close-tab --tab-id 2 --target android --json
+omnic browser new-tab --url "https://example.com" --target browser --json
+omnic browser close-tab --tab-id 2 --target browser --json
 omnic browser reload --target browser --json
 
 # Clipboard

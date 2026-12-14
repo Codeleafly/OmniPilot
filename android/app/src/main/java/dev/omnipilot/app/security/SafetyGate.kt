@@ -1,6 +1,5 @@
 package dev.omnipilot.app.security
 
-import dev.omnipilot.app.browser.AutomationMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -47,12 +46,6 @@ object SafetyGate {
     private val _includeNonInteractiveNodes = MutableStateFlow(false)
     val includeNonInteractiveNodes: StateFlow<Boolean> = _includeNonInteractiveNodes.asStateFlow()
 
-    private val _allowBrowserEval = MutableStateFlow(false)
-    val allowBrowserEval: StateFlow<Boolean> = _allowBrowserEval.asStateFlow()
-
-    private val _automationMode = MutableStateFlow(AutomationMode.AUTO)
-    val automationMode: StateFlow<AutomationMode> = _automationMode.asStateFlow()
-
     private val _pendingConfirmation = MutableStateFlow<PendingActionConfirmation?>(null)
     val pendingConfirmation: StateFlow<PendingActionConfirmation?> = _pendingConfirmation.asStateFlow()
 
@@ -79,14 +72,6 @@ object SafetyGate {
 
     fun setIncludeNonInteractiveNodes(enabled: Boolean) {
         _includeNonInteractiveNodes.value = enabled
-    }
-
-    fun setAllowBrowserEval(enabled: Boolean) {
-        _allowBrowserEval.value = enabled
-    }
-
-    fun setAutomationMode(mode: AutomationMode) {
-        _automationMode.value = mode
     }
 
     /**

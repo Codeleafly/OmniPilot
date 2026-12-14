@@ -25,7 +25,7 @@ Options:
   --out-dir <path>                            Output directory (default: ./screenshots_omniC)
   --name <prefix>                             Base filename without extension
   --no-ui                                     Skip UI hierarchy dump
-  --method <auto|accessibility|projection|desktop|browser|webview>  Capture backend (default: auto)
+  --method <auto|accessibility|projection|desktop|browser>  Capture backend (default: auto)
   --timeout <ms>                              Command timeout in ms (default: 15000)
   --json                                      Print machine-readable JSON output
   -h, --help                                  Show this help message

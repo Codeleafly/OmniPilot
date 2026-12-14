@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,7 +24,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,7 +43,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.omnipilot.app.BuildConfig
-import dev.omnipilot.app.browser.AutomationMode
 import dev.omnipilot.app.files.StorageStatus
 import dev.omnipilot.app.network.ConnectionState
 import dev.omnipilot.app.network.ConnectionUiStatus
@@ -61,10 +60,6 @@ fun HomeScreen(
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onTogglePause: () -> Unit,
-    automationMode: AutomationMode,
-    onAutomationModeChange: (AutomationMode) -> Unit,
-    webviewTabCount: Int,
-    onOpenBrowser: () -> Unit,
     accessibilityGranted: Boolean,
     onGrantAccessibility: () -> Unit,
     onOpenAppInfo: () -> Unit,
@@ -82,10 +77,7 @@ fun HomeScreen(
     onConfirmSensitiveChange: (Boolean) -> Unit,
     includeAllNodes: Boolean,
     onIncludeAllNodesChange: (Boolean) -> Unit,
-    allowBrowserEval: Boolean,
-    onAllowBrowserEvalChange: (Boolean) -> Unit,
     recentLogs: List<CommandLogEntry>,
-    modifier: Modifier = Modifier,
 ) {
     var showRestrictedSheet by remember { mutableStateOf(false) }
 
@@ -117,9 +109,10 @@ fun HomeScreen(
     }
 
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(PilotBackground)
+            .systemBarsPadding()
             .imePadding()
             .verticalScroll(rememberScrollState())
             .padding(16.dp),
@@ -237,77 +230,6 @@ fun HomeScreen(
             }
         }
 
-        // Automation Mode & Built-in WebView Card
-        val effectiveRouteLabel = when (automationMode) {
-            AutomationMode.WEBVIEW_ONLY -> "In-App WebView (forced)"
-            AutomationMode.NATIVE_ONLY -> if (accessibilityGranted) "Native OS" else "Native OS (needs Accessibility)"
-            AutomationMode.AUTO -> if (accessibilityGranted) "Native OS (Accessibility active)" else "In-App WebView (zero-Accessibility)"
-        }
-        SectionCard(title = "AUTOMATION MODE & WEBVIEW ENGINE") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(if (automationMode == AutomationMode.NATIVE_ONLY) PilotAmber else PilotGreen),
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column {
-                        Text(
-                            text = if (automationMode == AutomationMode.NATIVE_ONLY) {
-                                "In-App WebView Disabled (Native Only)"
-                            } else {
-                                "WebView Engine Ready ($webviewTabCount tab${if (webviewTabCount == 1) "" else "s"})"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = PilotTextPrimary,
-                        )
-                        Text(
-                            text = "Active route: $effectiveRouteLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = PilotTextSecondary,
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = onOpenBrowser,
-                    enabled = automationMode != AutomationMode.NATIVE_ONLY,
-                ) {
-                    Text("Open Browser")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AutomationMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = automationMode == mode,
-                        onClick = { onAutomationModeChange(mode) },
-                        label = { Text(mode.label, style = MaterialTheme.typography.labelMedium) },
-                    )
-                }
-            }
-            Text(
-                text = when (automationMode) {
-                    AutomationMode.AUTO -> "Auto: Uses Native OS when Accessibility is ON, built-in WebView when OFF. Explicit browser / --method webview always uses WebView."
-                    AutomationMode.WEBVIEW_ONLY -> "WebView Only: Routes all web, input, and capture commands to the built-in WebView without needing Accessibility or ADB."
-                    AutomationMode.NATIVE_ONLY -> "Native Only: Disables built-in WebView routing and requires Accessibility / MediaProjection."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = PilotTextSecondary,
-            )
-        }
-
         // Permissions Card
         SectionCard(title = "PERMISSIONS STATUS") {
             PermissionRow(
@@ -382,11 +304,6 @@ fun HomeScreen(
                 label = "Include non-interactive layout nodes",
                 checked = includeAllNodes,
                 onCheckedChange = onIncludeAllNodesChange,
-            )
-            ToggleRow(
-                label = "Allow Browser Eval (remote JS in WebView)",
-                checked = allowBrowserEval,
-                onCheckedChange = onAllowBrowserEvalChange,
             )
 
             Spacer(modifier = Modifier.height(4.dp))

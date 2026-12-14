@@ -1,6 +1,6 @@
 ---
 name: omnipilot
-description: Remotely inspect screens/DOM trees and automate Android devices (Native OS and built-in In-App WebView), Windows/Linux/macOS desktops, and Chromium browsers using the omnipilot (omnic) CLI. Use when an AI agent needs to see a live screen, read UI element coordinates, tap/click/type/swipe/scroll, manage browser tabs or desktop windows, transfer files, or record audio across paired devices.
+description: Remotely inspect screens/DOM trees and automate Android devices (Native OS), Windows/Linux/macOS desktops, and Chromium browsers using the omnipilot (omnic) CLI. Use when an AI agent needs to see a live screen, read UI element coordinates, tap/click/type/swipe/scroll, manage browser tabs or desktop windows, transfer files, or record audio across paired devices.
 license: MIT
 compatibility: Requires Node.js >= 20 with omnipilot (omnic) CLI installed and a running daemon paired with Android (dev.omnipilot.app), Desktop (omnipilot-agent), or Chromium Browser Bridge.
 metadata:
@@ -53,26 +53,11 @@ Never guess screen coordinates blindly. Always capture state before clicking or 
    ```
 3. **Verify:** Take another `screenshot` or `ui-tree` after navigation, form submission, or state changes.
 
-## 3. Android: Native OS vs In-App WebView Mode
+## 3. Android Native OS Control
 
-The Android app (`dev.omnipilot.app`) supports **hybrid single-connection routing** across three app modes:
+The Android app (`dev.omnipilot.app`) automates Android natively via `AccessibilityService`, optional `OmniPilotImeService` keyboard, and `MediaProjection`. For web links, `omnic open-url --url "https://..." --target android --json` opens the URL via Android's external browser (`http://` and `https://` only).
 
-- **`Auto` (Default):** Uses Native OS (`AccessibilityService`) when Accessibility is ON; automatically routes UI/input/screenshot commands to the **Built-in In-App WebView** when Accessibility is OFF (zero Accessibility, MediaProjection, or IME permissions required).
-- **`WebView Only`:** Forces all web, input, and capture commands into the in-app WebView (no Accessibility/IME/MediaProjection needed; `launch` returns `ERR_UNSUPPORTED`).
-- **`Native Only`:** Disables WebView routing (`browser` and `screenshot --method webview` return `ERR_UNSUPPORTED`).
-
-**WebView-specific commands on Android (`--target android`):**
-```bash
-omnic open-url --url "https://example.com" --target android --json
-omnic screenshot --method webview --target android --json
-omnic browser tabs --target android --json
-omnic browser new-tab --url "https://example.com" --target android --json
-omnic browser back --target android --json
-omnic browser forward --target android --json
-omnic browser reload --target android --json
-```
-
-See [mobile-control.md](references/mobile-control.md) for Native vs WebView coordinate behavior, IME keyboard setup, and Android caveats.
+See [mobile-control.md](references/mobile-control.md) for Accessibility vs IME keyboard setup, storage flavors, and Android caveats.
 
 ## 4. Reliable Text Input & Key Combos
 
@@ -86,7 +71,7 @@ See [mobile-control.md](references/mobile-control.md) for Native vs WebView coor
   omnic key --key HOME --target android --json
   omnic hotkey --keys CTRL+W --target browser --json
   ```
-- On Android Native without `OmniPilot Keyboard` IME active, only global keys (`HOME`, `BACK`, `RECENTS`), media keys, `ENTER`/`ESCAPE`/`TAB`/`DPAD_*`/arrows, and `CTRL+A`/`CTRL+C`/`CTRL+V`/`CTRL+X` (press only) work via Accessibility fallback; full combos (`CTRL+W`, `F1..F24`, `down`/`up`) require either **OmniPilot Keyboard IME** or **In-App WebView mode**.
+- On Android without `OmniPilot Keyboard` IME active, only global keys (`HOME`, `BACK`, `RECENTS`), media keys, `ENTER`/`ESCAPE`/`TAB`/`DPAD_*`/arrows, and `CTRL+A`/`CTRL+C`/`CTRL+V`/`CTRL+X` (press only) work via Accessibility fallback; full combos (`CTRL+W`, `F1..F24`, `down`/`up`) require **OmniPilot Keyboard IME**.
 
 ## 5. Scrolling, Dragging & Multi-Touch Gaming Inputs
 
@@ -106,4 +91,4 @@ See [cli-playbook.md](references/cli-playbook.md) for complete Desktop (`windows
 - **Safety Boundaries:**
   1. **NEVER solve or bypass CAPTCHAs, Turnstile, reCAPTCHA, hCaptcha, or anti-bot gates.** Stop immediately and ask the user to complete verification manually on the device.
   2. **Respect Kill-Switches (`ERR_PAUSED_BY_USER`):** If the user pauses control, stop sending actions and wait for explicit user confirmation to resume.
-  3. **Respect Gated Capabilities:** Never attempt to force `shell` (`--allow-shell` on Desktop) or `browser eval` (`Allow Browser Eval` on Android / `allowEval` in Extension) if disabled or denied (`ERR_USER_DENIED`); use standard UI/DOM interactions instead.
+  3. **Respect Gated Capabilities:** Never attempt to force `shell` (`--allow-shell` on Desktop) or `browser eval` (`allowEval` in Browser Extension) if disabled or denied (`ERR_USER_DENIED`); use standard UI/DOM interactions instead.

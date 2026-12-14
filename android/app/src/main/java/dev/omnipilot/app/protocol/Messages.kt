@@ -58,14 +58,8 @@ object Capabilities {
         "audio",
     )
 
-    private val WEBVIEW_CAPABILITIES = listOf("browser", "webview")
-
-    fun android(imeActive: Boolean = false, webviewEnabled: Boolean = true): List<String> {
-        return buildList {
-            addAll(BASE_ANDROID)
-            if (webviewEnabled) addAll(WEBVIEW_CAPABILITIES)
-            if (imeActive) add("ime")
-        }
+    fun android(imeActive: Boolean = false): List<String> {
+        return if (imeActive) BASE_ANDROID + "ime" else BASE_ANDROID
     }
 }
 
@@ -127,10 +121,6 @@ data class PermissionsState(
     val notification: Boolean,
     val imeEnabled: Boolean = false,
     val imeActive: Boolean = false,
-    val webview: Boolean = true,
-    val browser: Boolean = true,
-    val evalAllowed: Boolean = false,
-    val automationMode: String = "auto",
 )
 
 @Serializable

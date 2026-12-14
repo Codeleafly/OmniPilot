@@ -3,7 +3,6 @@ package dev.omnipilot.app.network
 import android.content.Context
 import android.os.Build
 import dev.omnipilot.app.BuildConfig
-import dev.omnipilot.app.browser.AutomationMode
 import dev.omnipilot.app.ime.OmniPilotImeService
 import dev.omnipilot.app.protocol.AuthResponseMsg
 import dev.omnipilot.app.protocol.BinaryFrameCodec
@@ -16,7 +15,6 @@ import dev.omnipilot.app.protocol.ErrorCodes
 import dev.omnipilot.app.protocol.ProtocolJson
 import dev.omnipilot.app.protocol.WsEnvelope
 import dev.omnipilot.app.security.HmacAuth
-import dev.omnipilot.app.security.SafetyGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -309,14 +307,13 @@ class PilotWsClient(
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                 val hmac = HmacAuth.signChallenge(secret, nonce, deviceId, serverTs)
                 val imeActive = OmniPilotImeService.isImeActive.value || OmniPilotImeService.isImeSelected(context)
-                val webviewEnabled = SafetyGate.automationMode.value != AutomationMode.NATIVE_ONLY
                 val reply = AuthResponseMsg(
                     deviceId = deviceId,
                     deviceName = deviceName,
                     sdkInt = Build.VERSION.SDK_INT,
                     osVersion = Build.VERSION.RELEASE ?: "",
                     appVersion = BuildConfig.VERSION_NAME,
-                    capabilities = Capabilities.android(imeActive = imeActive, webviewEnabled = webviewEnabled),
+                    capabilities = Capabilities.android(imeActive = imeActive),
                     hmac = hmac,
                 )
                 ws.send(ProtocolJson.json.encodeToString(reply))

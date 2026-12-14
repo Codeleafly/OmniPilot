@@ -19,11 +19,10 @@ Unlike agents that embed an LLM inside each client, OmniPilot cleanly separates 
                                                              (~/.omnipilot/ipc.sock, 0600)
                                                                             |
 +-----------------------+      ws://127.0.0.1:8765         +----------------v----------------+
-| Android App           |  <============================>  | omnipilot serve Daemon          |
-| (`dev.omnipilot.app`) |      OR wss://vps.domain.com     | - Custom RFC 6455 WS Server     |
-| - Accessibility + IME |      (HMAC-SHA256 + Binary)      | - Multi-Device Router (max 32)  |
-| - In-App WebView Mode |                                  | - Single-Use Pair + Token Auth  |
-| - MediaProjection/WAV |                                  +---+-------------+---------------+
+| `Android App` (`dev.omnipilot.app`) | <============================>  | `omnipilot serve` Daemon        |
+| - Accessibility + IME       |      OR `wss://vps.domain.com`   | - Custom RFC 6455 WS Server     |
+| - MediaProjection + Audio   |      (HMAC-SHA256 + Binary)      | - Multi-Device Router (max 32)  |
+|                             |                                  | - Single-Use Pair + Token Auth  |
                                                                |             |
                   +--------------------------------------------+             +------------------------------------+
                   | (ws:// or wss://)                                                                             | (ws:// or wss://)
@@ -73,14 +72,14 @@ OmniPilot/
 │       └── omnipilot/                # Portable agentskills.io skill (zero .py files)
 │           ├── SKILL.md              # Frontmatter metadata + core perceive-act workflow
 │           └── references/
-│               ├── mobile-control.md # Android Native vs In-App WebView & IME reference
+│               ├── mobile-control.md # Android Native OS & IME reference
 │               ├── cli-playbook.md   # Multi-platform CLI automation recipes
 │               └── error-recovery.md # ERR_* recovery matrix & CAPTCHA safety rules
 ├── docs/
 │   ├── GETTING_STARTED.md            # Install, daemon setup, device pairing & VPS wss:// proxy
 │   ├── AI_AGENT_GUIDE.md             # End-to-end guide for Antigravity, Claude Code, Codex, Gemini CLI
 │   ├── CLI_REFERENCE.md              # Full 34-command & flag-by-flag reference
-│   ├── ANDROID_GUIDE.md              # Hybrid routing, permissions, WebView engine & build flavors
+│   ├── ANDROID_GUIDE.md              # Native permissions, IME keyboard & build flavors
 │   ├── DESKTOP_AND_BROWSER_GUIDE.md  # Win/Linux/macOS agent & Chromium MV3 Extension guide
 │   └── TROUBLESHOOTING_AND_SECURITY.md # Security model, 17 error codes & FAQ
 ├── .gitignore                        # Ignores .omnipilot/, capture/output dirs, keystores, Gradle outputs
@@ -117,7 +116,6 @@ OmniPilot/
 │       ├── auth.test.js              # HMAC challenge-response, single-use codes, replay/rate-limit, rotation
 │       ├── protocol.test.js          # Binary frame codec + multi-platform schema & key-combo validation
 │       ├── ipc.test.js               # Multi-device daemon <-> IPC <-> mock WS routing, browser & pairing tests
-│       ├── webview-bridge.test.js    # VM parity harness verifying WebViewDomBridge.BRIDGE_SCRIPT DOM/input logic
 │       └── cli-args.test.js          # Flag validation, --target, --json, help output
 ├── extension/
 │   ├── manifest.json                 # Manifest V3 config (module service worker, content script, popup, permissions)
@@ -208,18 +206,12 @@ OmniPilot/
             │       ├── ui/
             │       │   ├── Theme.kt
             │       │   ├── HomeScreen.kt
-            │       │   ├── BrowserScreen.kt
             │       │   └── RestrictedSettingsSheet.kt
             │       ├── service/
             │       │   └── PilotForegroundService.kt
             │       ├── protocol/
             │       │   ├── Messages.kt
             │       │   └── CommandValidator.kt
-            │       ├── browser/
-            │       │   ├── AutomationRouter.kt
-            │       │   ├── UrlPolicy.kt
-            │       │   ├── WebViewDomBridge.kt
-            │       │   └── WebViewTabManager.kt
             │       ├── accessibility/
             │       │   ├── PilotAccessibilityService.kt
             │       │   ├── UiTreeSerializer.kt
@@ -252,8 +244,7 @@ OmniPilot/
                 ├── HmacAuthTest.kt
                 ├── KeyCodeMapperTest.kt
                 ├── ProtocolCodecTest.kt
-                ├── SafetyGateTest.kt
-                └── WebViewBrowserEngineTest.kt
+                └── SafetyGateTest.kt
 ```
 
 ---
@@ -267,8 +258,8 @@ OmniPilot/
 | **Daemon <-> CLI IPC** | NDJSON over `0600` Unix domain socket (or `127.0.0.1` TCP fallback) | Starting a new WS server per CLI invocation | Keeps targets persistently connected while AI agents run stateless CLI flags |
 | **Browser Extension** | Chromium MV3 (`src/background.js` ESM, `src/content.js`, `src/protocol.js`, WebCrypto, `OffscreenCanvas`) | `extension/package.json`, `node_modules/`, Puppeteer/Playwright CDP hacks | Zero dependencies, works directly inside user's live browser profile with interactive kill-switch |
 | **Desktop Companion** | Pure Go `1.24` stdlib (`desktop/`): Win32/COM lazy DLLs (Windows), standard OS CLI + AT-SPI2 `gdbus` (Linux), CGo Apple frameworks (macOS) | Third-party Go modules in `go.mod`, Python scripts | Zero `require` supply-chain surface; native OS fidelity across all 3 desktop OSes |
-| **Android App UI & Net** | Kotlin + Jetpack Compose Material 3 (`Home` + `Browser` tabs), OkHttp WS, coroutines, `kotlinx.serialization` | Multi-fragment XML bloat, raw `Socket` WS in APK, React Native / Flutter | Clean TLS `wss://` handling, auto-reconnect, small native footprint |
-| **Android Automation** | `AccessibilityService` (`dispatchGesture`, `takeScreenshot` API 30+), optional `OmniPilotImeService` (`InputMethodService`), `MediaProjection` + `AudioPlaybackCapture`, and built-in `WebView` + `WebViewDomBridge` hybrid engine | `adb`, Shizuku (`rish`), Root (`su`) | Zero PC/ADB setup; full multi-touch gestures + IME combos + zero-Accessibility WebView mode |
+| **Android App UI & Net** | Kotlin + Jetpack Compose Material 3 (`HomeScreen`), OkHttp WS, coroutines, `kotlinx.serialization` | Multi-fragment XML bloat, raw `Socket` WS in APK, React Native / Flutter | Clean TLS `wss://` handling, auto-reconnect, small native footprint |
+| **Android Automation** | `AccessibilityService` (`dispatchGesture`, `takeScreenshot` API 30+), optional `OmniPilotImeService` (`InputMethodService`), `MediaProjection` + `AudioPlaybackCapture` | `adb`, Shizuku (`rish`), Root (`su`) | Zero PC/ADB setup; full multi-touch gestures + IME combos |
 | **CI / Release Builds** | GitHub Actions (`ci.yml`, `release.yml`) for Android & native Win/Linux/macOS; local offline Node/Go checks in Termux | Installing JDK/Gradle/Android SDK in Termux | Respects 1GB/day mobile data cap while keeping full matrix verification in CI |
 
 ---
@@ -335,7 +326,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 | **`devices`** | `[--timeout <ms>] [--json]` | Lists all connected Android/Windows/Linux/macOS/Browser targets and latencies |
 | **`status`** | `[--timeout <ms>] [--json]` | Reports daemon PID, WS host/port, pairing state, and connected targets |
 | **`stop`** | `[--timeout <ms>] [--json]` | Gracefully closes WS server, IPC socket, and `daemon.json` |
-| **`screenshot`** | `[--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto\|accessibility\|projection\|desktop\|browser\|webview]` | Captures PNG + paired UI coordinate JSON (`activePackage`, `activeWindow`, `captureMethod`) |
+| **`screenshot`** | `[--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto\|accessibility\|projection\|desktop\|browser]` | Captures PNG + paired UI coordinate JSON (`activePackage`, `activeWindow`, `captureMethod`) |
 | **`ui-tree`** | `[--out-dir ./screenshots_omniC] [--name <prefix>] [--stdout] [--include-all]` | Dumps Accessibility / UIA / AT-SPI2 / AX / DOM tree without image capture |
 | **`audio`** | `[--duration 1..60] [--source internal\|mic] [--out-dir ./audio_omniC] [--name <prefix>]` | Records 44.1 kHz mono PCM16 WAV clip (Android & Desktop; `ERR_UNSUPPORTED` on Browser) |
 | **`tap`** | `--x <int> --y <int> [--duration 50] [--human] [--jitter 0..200]` | Single tap / primary click / DOM tap with optional human variance |
@@ -356,10 +347,10 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 | **`type`** | `--text "<string>" [--clear] [--submit] [--mode auto\|paste\|step] [--delay-ms 0..2000] [--human]` | Text input via IME/Accessibility (Android), native typing/clipboard paste (Desktop), or DOM input/cadence (Browser) |
 | **`key`** | `--key <KEY\|MOD+KEY> [--action press\|down\|up] [--repeat 1..50] [--human]` | Single key or up to 5-key combo (`CTRL`, `ALT`, `SHIFT`, `META`, `F1..F24`, media, nav) |
 | **`hotkey`** | `--keys <MOD+KEY> [--action press\|down\|up] [--repeat 1..50] [--human]` | Alias frontend dispatching `key` command |
-| **`launch`** | `(--package <pkg> \| --component <pkg/act> \| --app <name_or_path>) [--args '<json>']` | Starts Android activity/package (unless `WebView Only` -> `ERR_UNSUPPORTED`), desktop app/executable, or focuses/opens matching Browser tab |
-| **`open-url`** | `--url "<https://...>"` | Opens URL via OS handler, Browser tab (Browser blocks `javascript:`, `vbscript:`, `data:`), or Android WebView tab (`http://`/`https://` enforced via `UrlPolicy`) |
+| **`launch`** | `(--package <pkg> \| --component <pkg/act> \| --app <name_or_path>) [--args '<json>']` | Starts Android activity/package, desktop app/executable, or focuses/opens matching Browser tab |
+| **`open-url`** | `--url "<https://...>"` | Opens URL via OS handler (`http://`/`https://` enforced on Android) or Browser tab (Browser blocks `javascript:`, `vbscript:`, `data:`) |
 | **`windows`** | `list` or `focus (--id <id> \| --title "<substr>" \| --pid <int>)` | Desktop window OR Browser tab enumeration & focus (`ERR_UNSUPPORTED` on Android) |
-| **`browser`** | `<tabs\|new-tab\|close-tab\|back\|forward\|reload\|eval> [--url <url>] [--tab-id <int>] [--script <js>]` | Browser Extension & Android In-App WebView tab management, navigation & gated JS `eval` (`ERR_UNKNOWN_COMMAND` on Desktop; `ERR_UNSUPPORTED` on Android when `Native Only`) |
+| **`browser`** | `<tabs\|new-tab\|close-tab\|back\|forward\|reload\|eval> [--url <url>] [--tab-id <int>] [--script <js>]` | Browser Extension tab management, navigation & gated JS `eval` (`ERR_UNKNOWN_COMMAND` on Desktop; `ERR_UNSUPPORTED` on Android) |
 | **`clipboard`** | `<get\|set> [--text "<string>"]` | Reads or sets OS / active-tab clipboard |
 | **`device-info`** | `[--target <dev>] [--json]` | Returns OS/SDK/arch/browser/display, battery, active app/window/tab, permissions, capabilities |
 | **`files`** | `ls [--path]`, `read --path [--out \| --out-dir ./files_omniC]`, `write --in --path`, `mkdir --path` | Remote storage listing & binary transfer (Android & Desktop; `ERR_UNSUPPORTED` on Browser) |
@@ -451,17 +442,17 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 - `ERR_AUTH_FAILED` — Challenge verification failed, pairing code expired/used, or invalid IPC token.
 - `ERR_DEVICE_OFFLINE` — No authenticated device/browser currently connected to `serve`.
 - `ERR_DEVICE_BUSY` — Server reached maximum concurrent devices (`32`).
-- `ERR_TARGET_NOT_FOUND` — `--target` (or window/tab selector) did not match any connected target or WebView tab.
+- `ERR_TARGET_NOT_FOUND` — `--target` (or window/tab selector) did not match any connected target or browser tab.
 - `ERR_AMBIGUOUS_TARGET` — Multiple connected targets active without `--target`, or `--target` matched multiple targets.
 - `ERR_PAUSED_BY_USER` — User paused control via Android notification/UI, Browser popup, or Desktop `p` / global hotkey.
-- `ERR_USER_DENIED` — User declined confirmation prompt, `shell` called while `--allow-shell` is off, `browser eval` called while Extension `allowEval` / Android `Allow Browser Eval` is off, or blocked URL scheme (`javascript:`, `vbscript:`, `data:`).
-- `ERR_ACCESSIBILITY_DISABLED` — Android Accessibility service disabled when required (`Native Only`, `launch` in `Auto`, or `--method accessibility`).
+- `ERR_USER_DENIED` — User declined confirmation prompt, `shell` called while `--allow-shell` is off, `browser eval` called while Extension `allowEval` is off, or blocked URL scheme (`javascript:`, `vbscript:`, `data:`).
+- `ERR_ACCESSIBILITY_DISABLED` — Android Accessibility service disabled when required (`ui_tree`, gestures, or API 30+ `screenshot`).
 - `ERR_MEDIA_PROJECTION_REQUIRED` — Android `< API 30` native screenshot, `--method projection`, or internal audio without active `MediaProjection` grant.
 - `ERR_AUDIO_BLOCKED_BY_APP` — Audio capture unavailable or target app disallows capture (or OS permission missing).
 - `ERR_STORAGE_PERMISSION` — Storage grant missing (Android) or path violates `--root-dir` jail (Desktop).
-- `ERR_INVALID_PAYLOAD` — Malformed CLI flags, schema error, symlink traversal, `UrlPolicy` non-HTTP(S) URL rejection, or unsupported `--method` / unknown Android command.
+- `ERR_INVALID_PAYLOAD` — Malformed CLI flags, schema error, symlink traversal, non-HTTP(S) `open_url` on Android, or unsupported `--method` / unknown Android command.
 - `ERR_UNKNOWN_COMMAND` — Unrecognized protocol/IPC command name (or `browser` command sent to Desktop).
-- `ERR_UNSUPPORTED` — Operation unsupported on target OS/platform or current Android `AutomationMode` (e.g., Android `windows`/`shell`, `browser` or `--method webview` in `Native Only`, `launch` or `--method accessibility`/`projection` in `WebView Only`, Browser `files`/`audio`/`shell` or restricted `chrome://`/webstore pages, CSP-blocked `browser eval`, or missing desktop tool/CGo support).
+- `ERR_UNSUPPORTED` — Operation unsupported on target OS/platform (e.g., Android `windows`/`browser`/`shell`, Browser `files`/`audio`/`shell` or restricted `chrome://`/webstore pages, CSP-blocked `browser eval`, or missing desktop tool/CGo support).
 - `ERR_TIMEOUT` — WebSocket or IPC command exceeded `--timeout`.
 - `ERR_DAEMON_NOT_RUNNING` — Local `omnipilot serve` daemon not running or unreachable.
 - `ERR_INTERNAL` — Unexpected runtime error.
@@ -481,8 +472,8 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
   - `click`: `button=left|middle` dispatches tap; `button=right` dispatches `max(durationMs, 600ms)` long-press.
   - `move`: resolves `(x, y)` (or last waypoint) and runs `focusNodeAt(x, y)` (`ACTION_ACCESSIBILITY_FOCUS`) since Android has no OS-wide mouse cursor.
   - `scroll`: computes centered swipe from `direction`/`amount` or `dx`/`dy`.
-  - `windows` & `shell`: throw `UnsupportedOperationException` -> `ERR_UNSUPPORTED`.
-- **`ScreenCaptureManager.kt`:** `AccessibilityService.takeScreenshot()` on API 30+ (`auto` / `accessibility`); `MediaProjection` + `VirtualDisplay` + `ImageReader` fallback for `< API 30` or `--method projection`; WebView capture (`webview` / `browser`, or `auto` when routed to WebView) is handled by `WebViewTabManager.captureScreenshot()`; rejects `--method desktop` with `ERR_INVALID_PAYLOAD`.
+  - `windows`, `browser` & `shell`: throw `UnsupportedOperationException` -> `ERR_UNSUPPORTED`.
+- **`ScreenCaptureManager.kt`:** `AccessibilityService.takeScreenshot()` on API 30+ (`auto` / `accessibility`); `MediaProjection` + `VirtualDisplay` + `ImageReader` fallback for `< API 30` or `--method projection`; rejects `--method desktop`/`browser`/`webview` with `ERR_INVALID_PAYLOAD`.
 
 ### 8.2 `OmniPilotImeService` (`InputMethodService`) & `KeyCodeMapper`
 - Optional IME declared via `ime_method.xml` and `BIND_INPUT_METHOD`, enabling hardware-equivalent key combos (`CTRL+W`, `CTRL+SHIFT+T`, `ALT+TAB`, `F1..F24`, `down`/`up` key holds, repeat) and reliable `InputConnection` text entry across WebViews, browsers, chat apps, and games; both IME and Accessibility `type` support `--human` step cadence (`GestureEngine.computeHumanTypeStepDelayMs`).
@@ -497,7 +488,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 - `github` flavor (`src/github/`): declares `MANAGE_EXTERNAL_STORAGE` for full `/sdcard/` access.
 - `play` flavor (`src/play/`): strictly omits `MANAGE_EXTERNAL_STORAGE`; uses Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` + `DocumentFile`).
 
-### 8.4 Android Material 3 UI (`Home` + `Browser` Tabs) & Notification Wireframe
+### 8.4 Android Material 3 UI (`HomeScreen`) & Notification Wireframe
 
 ```text
 +-------------------------------------------------------+
@@ -512,11 +503,6 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 |                                                       |
 |  [  Disconnect  ]              [ Pause Control ]      |
 +-------------------------------------------------------+
-|  AUTOMATION MODE & WEBVIEW ENGINE                     |
-|  (*) WebView Engine Ready (1 tab)     [Open Browser]  |
-|      Active route: In-App WebView (zero-Accessibility)|
-|  [ Auto ]   [ WebView Only ]   [ Native Only ]        |
-+-------------------------------------------------------+
 |  PERMISSIONS STATUS                                   |
 |  (*) Accessibility Service        [ Active / Grant ]  |
 |      -> If off on Android 13+: [Restricted Settings]  |
@@ -528,43 +514,16 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 |  SAFETY & AGENT LOG                                   |
 |  [x] Confirm sensitive actions (file writes)          |
 |  [ ] Include non-interactive layout nodes             |
-|  [ ] Allow Browser Eval (remote JS in WebView)        |
 |                                                       |
 |  Recent Commands                                      |
 |  18:05:01  screenshot                          [OK]   |
 |  18:05:04  click                               [OK]   |
 |  18:05:07  key (CTRL+W)                        [OK]   |
 +-------------------------------------------------------+
-|         [ Home ]          |       [ Browser (1) ]     |
-+-------------------------------------------------------+
 ```
 
 - **Foreground Notification Titles (`PilotForegroundService.kt`):** `OmniPilot Active — Connected to <host>`, `OmniPilot Paused`, `OmniPilot Reconnecting...`, `OmniPilot Connecting...`, `OmniPilot Standby` with `[ Pause / Resume ]` and `[ Disconnect ]` actions.
 - **Android 13+ Guide (`RestrictedSettingsSheet.kt`):** Direct deep-links to `ACTION_APPLICATION_DETAILS_SETTINGS` ("Allow restricted settings") and `ACTION_ACCESSIBILITY_SETTINGS`.
-
-### 8.5 In-App WebView Browser Engine & Hybrid Routing (`browser/` + `BrowserScreen.kt`)
-- **Hybrid Single-Connection Routing (`AutomationRouter.kt`):**
-  - Persists `AutomationMode` (`auto`, `webview_only`, `native_only`) in `SharedPreferences("omnipilot_ui")` and publishes live `capabilities` (`webview`, `browser`) + `permissions` (`webview`, `browser`, `evalAllowed`, `automationMode`) via `device_status`.
-  - **`AUTO` (default):** Routes `browser` and `--method webview|browser` to `WEBVIEW`; routes general UI/input/capture commands (`ui_tree`, `screenshot --method auto`, `tap`, `click`, `move`, `scroll`, `swipe`, `long_press`, `pinch`, `gesture`, `multi_tap`, `joystick`, `two_finger_swipe`, `rotate`, `combo`, `type`, `key`, `open_url`) to `NATIVE` when `PilotAccessibilityService` is active, and seamlessly falls back to `WEBVIEW` when Accessibility is OFF (zero Accessibility / MediaProjection / IME permissions required).
-  - **`WEBVIEW_ONLY`:** Forces all web/input/capture commands to `WEBVIEW` and rejects `launch` and `--method accessibility|projection` with `ERR_UNSUPPORTED`.
-  - **`NATIVE_ONLY`:** Disables the WebView engine (`browser` and `--method webview|browser` return `ERR_UNSUPPORTED`) and keeps all routing on native Android OS APIs.
-  - System commands (`device_info`, `clipboard`, `audio`, `files.*`) always run natively; `windows` and `shell` always return `ERR_UNSUPPORTED`.
-- **Service-Retained Tab Engine (`WebViewTabManager.kt`):**
-  - Retains up to `MAX_TABS = 10` `WebView` instances inside `PilotForegroundService` using `MutableContextWrapper` so tabs stay alive across `Home`/`Browser` tab switches and backgrounding without leaking Activity contexts (`obtainActiveWebViewForDisplay`, `detachContainerWebViews`, `onRelease`).
-  - Enforces all `WebView` creation, layout, rendering, JS evaluation, and destruction strictly on Android's main looper.
-  - **Scrolled Canvas & `visualViewport` Alignment:** `captureScreenshot()` measures/lays out offscreen tabs if detached, waits for `postVisualStateCallback` (when attached), translates `Canvas` by `(-scrollX, -scrollY)` before `webView.draw(canvas)`, and runs `WebViewDomBridge` using `window.visualViewport` scale/offset so DOM `ui_tree` coordinates align 1:1 with captured PNG pixels.
-  - **Browser Shortcuts & Eval:** `dispatchKey()` handles browser shortcuts (`CTRL/META+W/T/R`, `F5`, `ALT+LEFT/RIGHT`, `BACK`, `CTRL+TAB`, `CTRL+SHIFT+TAB`, `CTRL/META+1..9`) and clipboard copy/paste (`CTRL/META+C/V`) natively, forwarding other keys to `WebViewDomBridge`. `browser eval` requires `SafetyGate.allowBrowserEval` (`false` by default) + `SafetyGate.requestConfirmationIfNeeded` (when `confirmSensitiveActions` is ON) + supports async Promises via `@JavascriptInterface` (`__omniPilotNative`).
-- **DOM Bridge (`WebViewDomBridge.kt`):**
-  - Injects `BRIDGE_SCRIPT` idempotently on `onPageFinished` and before commands, providing open Shadow DOM traversal (`ui_tree`), `PointerEvent`/`MouseEvent`/`TouchEvent`/`WheelEvent`/`KeyboardEvent` simulation, Bezier/Catmull-Rom trajectories, joystick/multi-touch/combo execution, and `DOM_KEY_MAP` parity with `extension/`.
-  - `SafetyGate` pause (`abortPendingActions()`) immediately cancels in-flight async calls (`ERR_PAUSED_BY_USER`).
-- **URL Policy & Hardening (`UrlPolicy.kt`, `WebViewTabManager.kt`, `BrowserScreen.kt`):**
-  - `UrlPolicy` restricts URL bar input, `open_url`, `browser new-tab`, and `shouldOverrideUrlLoading` strictly to `http://` and `https://` with valid non-empty hosts (`about:blank` allowed only in subframes; `file://`, `content://`, `intent://`, `javascript:`, `vbscript:`, `data:`, whitespace, and control chars blocked).
-  - Configures hardened `WebSettings` (`allowFileAccess = false`, `allowContentAccess = false`, `databaseEnabled = false`, `javaScriptCanOpenWindowsAutomatically = false`, `setSupportMultipleWindows(false)`, `MIXED_CONTENT_NEVER_ALLOW`, `safeBrowsingEnabled = true`), blocks `onCreateWindow`/`onShowFileChooser`, denies geolocation/WebRTC permission requests, and cancels JS `alert`/`confirm`/`prompt`.
-  - `BrowserScreen.kt` provides the tab strip, URL bar, Back/Forward/Reload, **Desktop UA: ON/OFF** chip, blocked-URL banner, and Pause/Disconnect kill-switch banner.
-- **Known Android WebView Caveats:**
-  - Isolated cookie jar and DOM storage (separate from external Chrome app).
-  - Strict OAuth providers (e.g., Google Sign-In) may reject embedded WebViews regardless of Desktop UA toggle.
-  - Hardware-protected DRM video streams render blank in software `Canvas` captures (`View.draw(Canvas)`).
 
 ---
 
@@ -625,7 +584,6 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 ## 11. Milestone Status (`v1.0.1`) & Post-v1.0.1 Roadmap
 
 ### Implemented in `v1.0.1`
-- **Android In-App WebView Browser Mode (`android/` `browser/` + `BrowserScreen.kt`):** Hybrid single-connection routing (`Auto`, `WebView Only`, `Native Only`), zero-Accessibility/MediaProjection/IME web automation, service-retained `WebViewTabManager` (`MAX_TABS = 10`), `BrowserScreen` multi-tab UI + Desktop UA toggle + Pause/Disconnect banner, scrolled `Canvas` + `visualViewport` coordinate alignment, `UrlPolicy` `http://`/`https://` enforcement + hardened `WebSettings`, default-OFF `Allow Browser Eval` + `SafetyGate` approval, CLI `--method webview` & `omnic browser` parity on `--target android`, and live `device_status` capability updates.
 - **CLI (`cli/`):** Pure Node.js ESM multi-device server (`serve`, `pair`, `devices`, `status`, `stop`) and 29 remote CLI commands/shorthands (`34` CLI commands total mapping to `29` wire `DEVICE_COMMANDS` and `17` error codes across `5` `SUPPORTED_PLATFORMS`).
 - **Browser Extension (`extension/`):** Zero-dependency Chromium Manifest V3 extension (`OmniPilot Browser Bridge`) with DOM + Shadow DOM coordinate mapping, `OffscreenCanvas` HiDPI viewport normalization, synthetic pointer/keyboard/multi-touch dispatch, native `chrome.tabs` navigation & `windows`/`browser` controls, opt-in `allowEval` + popup approval card, and Pause/Disconnect controls.
 - **Desktop (`desktop/`):** Pure Go `1.24` companion agents implementing native Win32/COM, Linux X11/Wayland/AT-SPI2, and macOS CGo/Apple framework automation, human motion/timing (`desktop/internal/human/motion.go`), concurrent joystick button scheduling (`joystick_scheduler.go`), root-jailed files, gated shell (`--allow-shell`), and instant mid-command pause cancellation (`Gate.PauseChan()`).

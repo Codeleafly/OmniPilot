@@ -84,11 +84,12 @@ omnic serve --daemon --idle-timeout 3600
 1. Download `app-github-release.apk` (All-Files storage) from [GitHub Releases](https://github.com/Codeleafly/OmniPilot/releases) or install the `play` flavor build (Scoped Storage / SAF).
 2. Open **OmniPilot**, paste the smart URL from `omnic serve` / `omnic pair` (or tap **Paste**).
 3. If connecting over plaintext `ws://` (localhost, USB/LAN IP, or direct VPS IP testing), check **Allow insecure ws:// (VPS IP / local testing)**.
-4. Tap **Connect** and choose how you want to automate Android:
-   - **Zero-Permission In-App WebView Mode (Fastest Setup):** Keep `Automation Mode` on **`Auto`** (with Accessibility OFF) or select **`WebView Only`**. Only Foreground Service + Notification is needed to automate web pages via the built-in multi-tab browser.
-   - **Full Native OS Mode:** Enable **Accessibility Service** (*OmniPilot Automation Bridge*, using Android 13+ **Allow restricted settings** if sideloaded), optionally enable **OmniPilot Keyboard** IME for full modifier chords (`CTRL+W`, `ALT+TAB`, `F1..F24`), and optionally grant **Screen & Internal Audio** (`MediaProjection`) and **File Access**.
+4. Tap **Connect** and grant the native permissions you need:
+   - Enable **Accessibility Service** (*OmniPilot Automation Bridge*, using Android 13+ **Allow restricted settings** if sideloaded) for UI trees, gestures, `launch`, and Android 11+ screenshots.
+   - Optionally enable **OmniPilot Keyboard** IME for full modifier chords (`CTRL+W`, `ALT+TAB`, `F1..F24`) and direct typing.
+   - Optionally grant **Screen & Internal Audio** (`MediaProjection`) for Android 8–10 screenshots, `--method projection`, or internal audio capture, and **File Access** (`github` All Files / `play` SAF) for `files` commands.
 
-See [ANDROID_GUIDE.md](./ANDROID_GUIDE.md) for the full Android permission matrix, `BrowserScreen`, and `github` vs `play` flavor details.
+See [ANDROID_GUIDE.md](./ANDROID_GUIDE.md) for the full Android permission matrix and `github` vs `play` flavor details.
 
 ### B. Desktop Agent (`omnipilot-agent` on Windows, Linux, macOS)
 
@@ -134,7 +135,7 @@ Works on **Chrome, Edge, Brave, Opera, and Vivaldi** (Manifest V3, zero dependen
 
 ## 4. Install the Agent Skill (`.agents/skills/omnipilot`)
 
-If you use an AI coding agent (**Antigravity, Claude Code, OpenAI Codex, Gemini CLI, Cursor**), install the repository's built-in `agentskills.io` skill so the agent automatically knows OmniPilot's perceive-act loop, Android WebView vs Native routing, and safety rules:
+If you use an AI coding agent (**Antigravity, Claude Code, OpenAI Codex, Gemini CLI, Cursor**), install the repository's built-in `agentskills.io` skill so the agent automatically knows OmniPilot's perceive-act loop, Android Native & IME controls, and safety rules:
 
 ```bash
 # Universal / Codex / Antigravity user-level skills directory

@@ -213,7 +213,7 @@ Subcommands:
   back       Navigate active tab or [--tab-id <int>] back in history
   forward    Navigate active tab or [--tab-id <int>] forward in history
   reload     Reload active tab or [--tab-id <int>]
-  eval       Evaluate JS in tab (requires extension or Android app opt-in) --script "<js>" [--tab-id <int>]
+  eval       Evaluate JS in tab (requires extension opt-in) --script "<js>" [--tab-id <int>]
 `;
 
 const BROWSER_TAB_ACTIONS = {
