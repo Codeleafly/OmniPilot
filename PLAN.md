@@ -557,7 +557,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
 ## 10. GitHub Actions CI/CD Workflows (`.github/workflows/`)
 
 ### `ci.yml` (`push` on `main`/`feat/**`/`fix/**`/`docs/**` and `pull_request`)
-1. **`cli-test` (`ubuntu-latest`, Node 20 & 22):**
+1. **`cli-test` (`ubuntu-latest`, Node.js Latest LTS `lts/*`):**
    - Verifies empty `dependencies` in `cli/package.json`, absence of `extension/package.json` and `node_modules/`, and zero `.py` files.
    - Validates `extension/manifest.json` (`manifest_version === 3`, `background.type === "module"`, icon paths).
    - Runs `node --check` on every `.js` file across `cli/` and `extension/`, runs `cli/test/*.test.js` and `extension/test/*.test.js` via `node --test`, and smoke-checks `--help` / `--version`.
@@ -565,11 +565,11 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
    - Verifies zero `require` directives in `desktop/go.mod`, runs `go vet ./...`, `go test ./...`, and `go build ./cmd/omnipilot-agent`.
 3. **`android-check` (`ubuntu-latest`, JDK 17, Gradle 8.10.2):**
    - Verifies `android/app/src/main/` and `android/app/src/play/` omit `MANAGE_EXTERNAL_STORAGE`.
-   - Runs `gradle :app:lintGithubDebug :app:lintPlayDebug :app:testGithubDebugUnitTest :app:testPlayDebugUnitTest :app:assembleGithubDebug :app:assemblePlayDebug --no-daemon`.
-   - Uploads `app-github-debug` artifact (`app-github-debug.apk`).
+   - Configures the persistent CI debug keystore (`ANDROID_DEBUG_KEYSTORE_BASE64`, `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) when available so CI debug APKs share a stable certificate across builds (falling back to default debug keystore on fork PRs).
+   - Runs `gradle :app:lintGithubDebug :app:lintPlayDebug :app:testGithubDebugUnitTest :app:testPlayDebugUnitTest :app:assembleGithubDebug :app:assemblePlayDebug --no-daemon`, verifies the signed APK via `apksigner`, and uploads `app-github-debug` (`app-github-debug.apk`).
 
 ### `release.yml` (Tag `v*`)
-1. **`verify`:** Runs CLI + Extension verification, `play`/`main` manifest check, and Android lint/unit tests (`lintGithubDebug`, `lintPlayDebug`, `testGithubDebugUnitTest`, `testPlayDebugUnitTest`).
+1. **`verify`:** Runs CLI + Extension verification (Node.js Latest LTS `lts/*`), `play`/`main` manifest check, and Android lint/unit tests (`lintGithubDebug`, `lintPlayDebug`, `testGithubDebugUnitTest`, `testPlayDebugUnitTest`).
 2. **`build-desktop` (needs `verify`):** Builds and uploads 5 desktop targets (`-trimpath -ldflags="-s -w"`):
    - `omnipilot-agent-windows-amd64.exe` (`windows-latest`, `CGO_ENABLED=0`)
    - `omnipilot-agent-linux-amd64` (`ubuntu-latest`, `CGO_ENABLED=0`)
@@ -577,7 +577,7 @@ Global flags supported across action commands: `--target <id|platform|name>`, `-
    - `omnipilot-agent-darwin-arm64` (`macos-latest`, `CGO_ENABLED=1`)
    - `omnipilot-agent-darwin-amd64` (`macos-latest`, `CGO_ENABLED=1`)
 3. **`build-and-release` (needs `verify`, `build-desktop`):**
-   - Decodes optional signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), builds `:app:assembleGithubRelease` (`.apk`) and `:app:bundlePlayRelease` (`.aab`), downloads all 5 desktop binaries, packages `omnipilot-cli-<tag>.tar.gz` and `omnipilot-browser-extension-<tag>.zip` (excluding `test/`), computes `SHA256SUMS.txt`, and publishes all 10 artifacts via `gh release create`.
+   - Requires and validates release signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), builds `:app:assembleGithubRelease` (`.apk`) and `:app:bundlePlayRelease` (`.aab`), verifies the release APK signature via `apksigner`, downloads all 5 desktop binaries, packages `omnipilot-cli-<tag>.tar.gz` and `omnipilot-browser-extension-<tag>.zip` (excluding `test/`), computes `SHA256SUMS.txt`, and publishes all 10 artifacts via `gh release create`.
 
 ---
 
