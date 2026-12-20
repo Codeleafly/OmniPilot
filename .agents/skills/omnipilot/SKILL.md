@@ -1,112 +1,82 @@
 ---
 name: omnipilot
-description: Remotely inspect screens/DOM trees and automate Android devices (Native OS), Windows/Linux/macOS desktops, and Chromium browsers using the omnipilot (omnic) CLI. Use when an AI agent needs to see a live screen, read UI element coordinates, tap/click/type/swipe/scroll, manage browser tabs or desktop windows, transfer files, or record audio across paired devices.
+description: Remotely observe UI trees/screenshots and automate Android (Native OS), Windows, Linux, macOS desktops, and Chromium browsers via omnipilot (omnic) CLI or the omnipilot-mcp stdio MCP server. Use when an AI agent needs live screen state, semantic tap/click/type/scroll/swipe, multi-step workflows/macros, wait-for conditions, tab/window management, file transfer, or audio capture across paired devices.
 license: MIT
-compatibility: Requires Node.js >= 20 with omnipilot (omnic) CLI installed and a running daemon paired with Android (dev.omnipilot.app), Desktop (omnipilot-agent), or Chromium Browser Bridge.
+compatibility: Requires Node.js >= 20 with omnipilot (omnic) and omnipilot-mcp installed, plus a running daemon paired with Android (dev.omnipilot.app), Desktop (omnipilot-agent), or Chromium Browser Bridge.
 metadata:
   author: OmniPilot
-  version: "1.0.0"
+  version: "1.0.2"
   homepage: https://github.com/Codeleafly/OmniPilot
 ---
 
 # OmniPilot Remote Automation Skill
 
-OmniPilot separates **Eyes & Hands** from agent reasoning across 5 platforms (`android`, `windows`, `linux`, `macos`, `browser`) over authenticated `ws://` / `wss://`.
+OmniPilot separates **Eyes & Hands** from agent reasoning across 5 platforms (`android`, `windows`, `linux`, `macos`, `browser`) over authenticated `ws://` / `wss://` with a fast local IPC daemon and zero-dependency MCP server (`omnipilot-mcp`).
 
-## 1. Check Daemon & Connected Targets First
+## 1. Choose Interface: MCP vs CLI
 
-Before issuing any device action, verify the daemon and active targets:
+| Environment | Best Entrypoint | Why |
+|---|---|---|
+| MCP-capable agent (Claude Code, Antigravity, Cursor, Codex) | `omnipilot-mcp` (stdio JSON-RPC 2.0) | Single-call act+verify (`returnObserve: true` default), typed `structuredContent`, native `image` blocks only on demand, `notifications/cancelled` |
+| Shell-only agent or CI/scripting | `omnic <cmd> --json` | Fast lazy-loaded ESM CLI, NDJSON `--watch` stream, macro files, full multi-touch/files/audio flags |
 
-```bash
-omnic status --json
-omnic devices --json
-```
+**Both reuse the same running daemon** (`omnic serve`). Never start a second WebSocket server.
 
-- If `ERR_DAEMON_NOT_RUNNING` is returned, start the daemon (or ask the user to start it and pair their device):
+## 2. Preflight (Always Run First)
+
+- **MCP:** call `omni_status` (or `omni_devices`).
+- **CLI:**
+  ```bash
+  omnic status --json
+  omnic devices --json
+  ```
+- If `ERR_DAEMON_NOT_RUNNING`, start the daemon:
   ```bash
   omnic serve --daemon --idle-timeout 3600 --json
   ```
-- To pair an additional device while `serve` is running:
-  ```bash
-  omnic pair --json
-  ```
-- When **more than one** target is connected, always pass `--target <deviceId|platform|name>` (for example `--target android`, `--target windows`, `--target macos`, `--target linux`, `--target browser`), otherwise commands fail with `ERR_AMBIGUOUS_TARGET`.
+- Pair another device: `omnic pair --json`.
+- When **more than one** device is connected, always pass `target` / `--target <deviceId|platform|name>` (`android`, `windows`, `linux`, `macos`, `browser`) to avoid `ERR_AMBIGUOUS_TARGET`.
 
-## 2. Fast Perceive -> Act -> Verify Loop (Skydive-Inspired)
+## 3. Fast Perceive -> Act -> Verify Decision Table
 
-Default to compact text observation and single-call action+observe loops so tasks finish in seconds with minimal round-trips:
+Default to **zero-PNG compact text observation** and **single-call act+observe** to finish tasks 5x–10x faster:
 
-| Situation | Best Tool |
-|---|---|
-| UI tree has labelled buttons/fields (settings, chats, forms, web apps) | `omnic observe --compact --format text` (or `--diff`) |
-| Perform action AND immediately read updated screen | `omnic tap --text "Send" --speed fast --observe` |
-| Multi-step flow (launch -> type -> tap -> wait) | `omnic workflow --steps-file ./steps.json --speed fast --json` |
-| Wait for text/element/app transition | `omnic wait-for --text-contains "Done" --timeout-ms 30000` (zero screenshots!) |
-| Screen changed continuously (watch mode) | `omnic observe --watch --interval-ms 250 --format text` |
-| UI tree empty / Canvas / WebGL / Game / Animation / Final visual proof | `omnic screenshot --max-width 540 --format jpeg` or `--frames 6 --interval-ms 200 --contact-sheet` (or plain `omnic screenshot` for full PNG + paired JSON) |
+| Goal | Fast MCP Tool | Fast CLI Command |
+|---|---|---|
+| Read UI with short refs (`[e1]..[eN]`) | `omni_observe` (`format:"text"`) | `omnic observe --compact --format text` |
+| Read only what changed | `omni_observe` (`diff:true`) | `omnic observe --compact --diff --format text` |
+| Tap/click/type/scroll/swipe/key + updated screen | `omni_tap` / `omni_type` (`returnObserve:true`, default) | `omnic tap --text "Send" --speed fast --observe-diff` |
+| Multi-step flow in 1 round-trip | `omni_workflow` (`steps:[...]`) | `omnic workflow --steps-file ./steps.json --speed fast --json` |
+| Save / replay parameterized macro | `omni_workflow` (`saveAs` / `macro` + `vars`) | `omnic workflow --save login --steps-file ./s.json` / `--run login --var user=alice` |
+| Wait for UI text/desc/package/id | `omni_wait_for` (`textContains:"Done"`) | `omnic wait-for --text-contains "Done" --timeout-ms 30000` |
+| Stream live UI deltas | — | `omnic observe --watch --interval-ms 250 --format text` |
+| Visual / Canvas / WebGL / Game / Final proof | `omni_screenshot` (`maxWidth:540, format:"jpeg"`) | `omnic screenshot --max-width 540 --format jpeg --json` |
+| Check reversible wake-lock lease | `omni_screen_keep_awake` (`action:"status"`) | `omnic screen-keep-awake status --json` |
+| Recover after timeout with `actionId` | `omni_action_status` (`actionId:"..."`) | `omnic action-status --action-id <id> --json` |
 
-1. **Fast Observe (Default, Zero PNG Overhead):**
-   ```bash
-   omnic observe --compact --format text --target android
-   omnic observe --compact --diff --format text --target android
-   ```
-   Returns short stable refs (`[e1]`, `[e4]`, ...), labels, coordinates, `screenOn`, `keyguardLocked`, and `keepAwake`.
-2. **Semantic Act + Instant Settle Observe:**
-   ```bash
-   omnic tap --text "Send" --speed fast --observe-diff --target android --json
-   omnic type --into-desc "Message" --text "hello" --submit --observe --target android --json
-   ```
-   - Never guess coordinates when a selector (`--text`, `--content-desc`, `--resource-id`, `--ref`) works.
-   - If multiple elements match without `--nth`, OmniPilot returns `ERR_AMBIGUOUS_TARGET` with candidates instead of tapping blindly.
-   - On timeout when an `--action-id` was supplied, run `omnic action-status --action-id <id> --json` FIRST. **Never blind-retry `unknown` mutating actions!**
-3. **Full Screenshot (Human Review & Visual/Game Tasks):**
-   ```bash
-   omnic screenshot --target android --out-dir ./screenshots_omniC --json
-   omnic screenshot --max-width 540 --format jpeg --crop 0,200,1080,1400 --target android --json
-   omnic screenshot --frames 6 --interval-ms 200 --contact-sheet --target android --json
-   ```
-4. **Screen Keep-Awake (Reversible Lease):**
-   Connected sessions hold a temporary wake-lock lease (never modifies system `SCREEN_OFF_TIMEOUT`, never bypasses a secure lockscreen):
-   ```bash
-   omnic screen-keep-awake status --target android --json
-   ```
+### Core Speed & Accuracy Rules
+1. **Prefer semantic selectors over coordinates:** use `selector: { text, contentDesc, resourceId, className, ref, nth }` (`--text`, `--content-desc`, `--resource-id`, `--ref`, `--nth`). Never guess `(x,y)` when a selector exists.
+2. **Use `observeDiff: true` on repetitive loops** to shrink token cost by 5x–10x.
+3. **Never sleep-poll screenshots:** use `omni_wait_for` / `omnic wait-for`.
+4. **Never blind-retry unknown mutating actions:** pass `actionId` / `--action-id`, and after `ERR_TIMEOUT` check `omni_action_status` / `omnic action-status` first.
+5. **Respect disambiguation:** if a selector matches multiple elements without `nth`, OmniPilot fails with `ERR_AMBIGUOUS_TARGET` and returns `details.candidates` — pick the right `ref` or `nth`.
 
-## 3. Android Native OS Control
+## 4. Platform Quick Reference
 
-The Android app (`dev.omnipilot.app`) automates Android natively via `AccessibilityService`, optional `OmniPilotImeService` keyboard, and `MediaProjection`. For web links, `omnic open-url --url "https://..." --target android --json` opens the URL via Android's external browser (`http://` and `https://` only).
+- **Android (`android`):** Native `AccessibilityService` + optional `OmniPilot Keyboard` IME. For full key chords (`CTRL+W`, `F1..F24`, `down`/`up`), IME must be active; otherwise global keys, arrows, and `CTRL+A/C/V/X` (`press` only) work via Accessibility fallback. `windows`/`browser`/`shell` return `ERR_UNSUPPORTED`.
+- **Desktop (`windows`, `linux`, `macos`):** Native OS input, `windows list|focus`, `files`, `audio`, and gated `shell` (disabled unless agent started with `--allow-shell`).
+- **Chromium Browser (`browser`):** DOM UI coordinate mapping, `browser tabs|new-tab|close-tab|back|forward|reload`, and gated `browser eval` (disabled unless `allowEval` toggle is ON in extension popup). Restricted on `chrome://`, `edge://`, `about:`, web stores (`ERR_UNSUPPORTED`).
 
-See [mobile-control.md](references/mobile-control.md) for Accessibility vs IME keyboard setup, storage flavors, and Android caveats.
+## 5. Mandatory Safety Boundaries
 
-## 4. Reliable Text Input & Key Combos
+1. **NO CAPTCHA / Anti-Bot Bypass:** If any screen shows reCAPTCHA, hCaptcha, Cloudflare Turnstile, or "verify you are human", **stop immediately** and ask the user to complete it directly on the device.
+2. **Respect Kill-Switches (`ERR_PAUSED_BY_USER`):** Stop all actions immediately and wait until the user resumes.
+3. **Respect Gated Capabilities (`ERR_USER_DENIED`):** Never force `shell` (`--allow-shell`), `browser eval` (`allowEval`), or blocked schemes (`javascript:`, `vbscript:`, `data:`).
+4. **Keep-Awake Safety:** `screen-keep-awake` holds only a temporary reversible lease — it never alters system `SCREEN_OFF_TIMEOUT` or bypasses a secure lockscreen.
 
-- Tap/focus the target input field first (check `editable: true` in UI JSON), then type:
-  ```bash
-  omnic type --text "hello world" --clear --submit --human --target android --json
-  ```
-- `--mode auto|paste|step`: Use `paste` for long strings/URLs (`--mode paste`); use `step --human` for realistic per-character typing (`42ms` default human cadence).
-- Key chords & navigation (`up to 5 keys`, modifiers `CTRL`, `ALT`, `SHIFT`, `META`):
-  ```bash
-  omnic key --key HOME --target android --json
-  omnic hotkey --keys CTRL+W --target browser --json
-  ```
-- On Android without `OmniPilot Keyboard` IME active, only global keys (`HOME`, `BACK`, `RECENTS`), media keys, `ENTER`/`ESCAPE`/`TAB`/`DPAD_*`/arrows, and `CTRL+A`/`CTRL+C`/`CTRL+V`/`CTRL+X` (press only) work via Accessibility fallback; full combos (`CTRL+W`, `F1..F24`, `down`/`up`) require **OmniPilot Keyboard IME**.
+## 6. Progressive References (Load Only When Needed)
 
-## 5. Scrolling, Dragging & Multi-Touch Gaming Inputs
-
-- **Scroll:** `omnic scroll --direction down --amount 5 --human --target android --json`
-- **Swipe / Drag:** `omnic swipe --x1 500 --y1 1600 --x2 500 --y2 400 --duration 350 --human --target android --json` (or `omnic drag` for `150ms`/`100ms` precision holds).
-- **Pinch / Rotate / Multi-Tap / Two-Finger Swipe / Joystick / Combo:**
-  - `pinch --x <int> --y <int> --scale <0.05..20> --human`
-  - `joystick --x <int> --y <int> --angle <deg> --distance <px> --hold-ms 800 --buttons '[{"x":950,"y":1800,"atMs":150,"durationMs":60}]'` (`0`=right, `90`=up, `180`=left, `270`=down)
-  - `combo --steps '[...]' --repeat 1..20` (max 50 steps, 60s cap)
-
-See [cli-playbook.md](references/cli-playbook.md) for complete Desktop (`windows`, `shell`, `files`), Browser Extension, and multi-touch JSON recipes.
-
-## 6. Error Recovery & Safety Rules (Mandatory)
-
-- **Always pass `--json`** in agent automation so errors return structured `{ "ok": false, "error": { "code": "...", "message": "..." } }`.
-- Consult [error-recovery.md](references/error-recovery.md) whenever an error code occurs (`ERR_PAUSED_BY_USER`, `ERR_ACCESSIBILITY_DISABLED`, `ERR_TARGET_NOT_FOUND`, `ERR_MEDIA_PROJECTION_REQUIRED`, `ERR_STORAGE_PERMISSION`, `ERR_UNSUPPORTED`, etc.).
-- **Safety Boundaries:**
-  1. **NEVER solve or bypass CAPTCHAs, Turnstile, reCAPTCHA, hCaptcha, or anti-bot gates.** Stop immediately and ask the user to complete verification manually on the device.
-  2. **Respect Kill-Switches (`ERR_PAUSED_BY_USER`):** If the user pauses control, stop sending actions and wait for explicit user confirmation to resume.
-  3. **Respect Gated Capabilities:** Never attempt to force `shell` (`--allow-shell` on Desktop) or `browser eval` (`allowEval` in Browser Extension) if disabled or denied (`ERR_USER_DENIED`); use standard UI/DOM interactions instead.
+- [MCP Playbook](references/mcp-playbook.md) — `omnipilot-mcp` setup, all 18 tools, `returnObserve`/`observeDiff`, macro & cancellation patterns.
+- [CLI Playbook](references/cli-playbook.md) — Full `omnic` recipes: observe/diff/watch, macros, gaming multi-touch, windows/browser/files/shell.
+- [Android Mobile Control](references/mobile-control.md) — Accessibility vs IME matrix, Android 11+ vs `< API 30` capture, `github` vs `play` storage flavors.
+- [Error Recovery](references/error-recovery.md) — Complete `error.code` matrix, candidate disambiguation, `action-status` timeout protocol, CAPTCHA checklist.

@@ -6,7 +6,8 @@
   "main": "./src/config.js",
   "bin": {
     "omnipilot": "./bin/omnipilot.js",
-    "omnic": "./bin/omnipilot.js"
+    "omnic": "./bin/omnipilot.js",
+    "omnipilot-mcp": "./bin/omnipilot-mcp.js"
   },
   "files": [
     "bin/",

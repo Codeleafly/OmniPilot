@@ -57,8 +57,19 @@ export async function sendIpcCommand({
   binaryBuffer = null,
   binaryKind = undefined,
   binaryMime = undefined,
+  signal = undefined,
   stateDir = getStateDir(),
 }) {
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      error: {
+        code: ERROR_CODES.ERR_TIMEOUT,
+        message: `IPC request "${action}" cancelled before dispatch.`,
+      },
+    };
+  }
+
   const state = await readDaemonState(stateDir);
   if (!state || (!state.ipcSocketPath && !state.ipcTcpPort)) {
     return {
@@ -93,13 +104,31 @@ export async function sendIpcCommand({
 
   return new Promise((resolve) => {
     let settled = false;
+    const onAbort = () => {
+      done({
+        ok: false,
+        error: {
+          code: ERROR_CODES.ERR_TIMEOUT,
+          message: `IPC request "${action}" cancelled by caller.`,
+        },
+      });
+    };
     const done = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
       socket.destroy();
       resolve(result);
     };
+
+    if (signal) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const timer = setTimeout(() => {
       done({

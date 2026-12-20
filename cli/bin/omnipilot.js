@@ -140,6 +140,7 @@ function wantsJsonFlag(argv) {
     '--angle', '--distance', '--dx', '--dy', '--waypoints', '--move-ms', '--hold-ms', '--buttons',
     '--spacing', '--radius', '--start-angle', '--count', '--interval-ms', '--duration-ms',
     '--steps', '--steps-file', '--mode', '--delay-ms', '--tab-id', '--script',
+    '--save', '--run', '--var', '--delete-macro', '--description',
     '--content-desc', '--content-desc-contains', '--content-desc-gone', '--text-contains', '--text-gone',
     '--resource-id', '--class-name', '--ref', '--nth',
     '--into-text', '--into-desc', '--into-id', '--into-class', '--into-ref', '--into-nth',

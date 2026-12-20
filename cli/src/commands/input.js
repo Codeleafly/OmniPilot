@@ -28,10 +28,10 @@ export const INPUT_HELP = {
   tap: `Usage: omnipilot tap (--x <int> --y <int> | --text <str> | --content-desc <str> | --resource-id <str> | --ref <eN>) [--nth <n>] [--duration 50] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--jitter <px>] [--target <dev>] [--json]\n`,
   click: `Usage: omnipilot click (--x <int> --y <int> | --text <str> | --content-desc <str> | --ref <eN>) [--button left|right|middle] [--clicks 1] [--duration 50] [--speed fast|normal|human] [--observe] [--action-id <id>] [--human] [--jitter <px>] [--target <dev>] [--json]\n`,
   move: `Usage: omnipilot move (--x <int> --y <int> | --waypoints '[[x,y],...]') [--duration 250] [--curve <int>] [--human] [--jitter <px>] [--target <dev>] [--json]\n`,
-  scroll: `Usage: omnipilot scroll [--x <int> --y <int>] (--direction up|down|left|right [--amount 3] | --dx <int> --dy <int>) [--duration 200] [--observe] [--speed fast|normal|human] [--human] [--target <dev>] [--json]\n`,
+  scroll: `Usage: omnipilot scroll [--x <int> --y <int>] (--direction up|down|left|right [--amount 3] | --dx <int> --dy <int>) [--duration 200] [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--human] [--target <dev>] [--json]\n`,
   'long-press': `Usage: omnipilot long-press (--x <int> --y <int> | --text <str> | --content-desc <str> | --ref <eN>) [--duration 600] [--observe] [--action-id <id>] [--human] [--jitter <px>] [--target <dev>] [--json]\n`,
-  swipe: `Usage: omnipilot swipe --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 0] [--hold-end-ms 0] [--human] [--curve <int>] [--jitter <px>] [--target <dev>] [--json]\n`,
-  drag: `Usage: omnipilot drag --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 150] [--hold-end-ms 100] [--human] [--curve <int>] [--jitter <px>] [--target <dev>] [--json]\n`,
+  swipe: `Usage: omnipilot swipe --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 0] [--hold-end-ms 0] [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--human] [--curve <int>] [--jitter <px>] [--target <dev>] [--json]\n`,
+  drag: `Usage: omnipilot drag --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 150] [--hold-end-ms 100] [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--human] [--curve <int>] [--jitter <px>] [--target <dev>] [--json]\n`,
   pinch: `Usage: omnipilot pinch --x <int> --y <int> --scale <float> [--spread 250] [--duration 350] [--human] [--target <dev>] [--json]\n`,
   gesture: `Usage: omnipilot gesture (--strokes '<json>' | --segments '<json>') [--smooth] [--target <dev>] [--json]\n`,
   'multi-tap': `Usage: omnipilot multi-tap (--points '[[x1,y1],[x2,y2],...]' | --point x,y --point x,y ...) [--duration 50] [--stagger-ms 0] [--human] [--jitter <px>] [--target <dev>] [--json]\n`,
@@ -43,9 +43,9 @@ export const INPUT_HELP = {
   Step types: tap, click, move, scroll, swipe, multi_tap, wait, key, type, joystick (max ${MAX_COMBO_STEPS} steps, 60s cap).\n`,
   'rapid-tap': `Usage: omnipilot rapid-tap --x <int> --y <int> [--count 5] [--interval-ms 40] [--duration-ms 30] [--jitter <px>] [--human] [--target <dev>] [--json]\n`,
   type: `Usage: omnipilot type --text "<string>" [--into-text <str> | --into-desc <str> | --into-id <str> | --into-ref <eN>] [--into-nth <n>] [--clear] [--submit] [--mode auto|paste|step] [--delay-ms <ms>] [--speed fast|normal|human] [--observe] [--observe-diff] [--action-id <id>] [--human] [--target <dev>] [--json]\n`,
-  key: `Usage: omnipilot key --key <KEY|MOD+KEY> [--action press|down|up] [--repeat 1] [--human] [--target <dev>] [--json]
+  key: `Usage: omnipilot key --key <KEY|MOD+KEY> [--action press|down|up] [--repeat 1] [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--human] [--target <dev>] [--json]
   Examples: --key HOME | --key CTRL+W | --key CTRL+SHIFT+T | --key ALT+TAB | --key UP | --key F5\n`,
-  hotkey: `Usage: omnipilot hotkey --keys <MOD+KEY> [--action press|down|up] [--repeat 1] [--human] [--target <dev>] [--json]
+  hotkey: `Usage: omnipilot hotkey --keys <MOD+KEY> [--action press|down|up] [--repeat 1] [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--human] [--target <dev>] [--json]
   Example: omnipilot hotkey --keys CTRL+W\n`,
 };
 
@@ -387,6 +387,7 @@ export async function runScrollCommand(args) {
     dy: { type: 'string' },
     duration: { type: 'string', default: '200' },
     human: { type: 'boolean', default: false },
+    ...ACTION_SPEED_OPTIONS,
   });
   if (values.help) {
     process.stdout.write(INPUT_HELP.scroll);
@@ -423,6 +424,7 @@ export async function runScrollCommand(args) {
   }
 
   const durationMs = parseIntOpt(values.duration, 'duration', { min: 0, max: 60_000 });
+  const settleMs = parseIntOpt(values['settle-ms'], 'settle-ms', { min: 0, max: 5000 });
   params.durationMs = durationMs;
   if (values.human) params.human = true;
 
@@ -434,6 +436,11 @@ export async function runScrollCommand(args) {
     rawTimeout: values.timeout,
     estimateDurationMs: () => estimateHumanDurationUpperBound(durationMs, values.human),
     message: `Scrolled ${summary}`,
+    observe: values.observe,
+    observeDiff: values['observe-diff'],
+    settleMs,
+    speed: values.speed,
+    actionId: values['action-id'],
   });
 }
 
@@ -449,6 +456,7 @@ export async function runSwipeCommand(args, { isDrag = false } = {}) {
     human: { type: 'boolean', default: false },
     curve: { type: 'string' },
     jitter: { type: 'string' },
+    ...ACTION_SPEED_OPTIONS,
   });
   if (values.help) {
     process.stdout.write(isDrag ? INPUT_HELP.drag : INPUT_HELP.swipe);
@@ -472,6 +480,7 @@ export async function runSwipeCommand(args, { isDrag = false } = {}) {
   });
   const curve = parseIntOpt(values.curve, 'curve', { min: -2_000, max: 2_000 });
   const jitter = parseIntOpt(values.jitter, 'jitter', { min: 0, max: 200 });
+  const settleMs = parseIntOpt(values['settle-ms'], 'settle-ms', { min: 0, max: 5000 });
 
   const params = { x1, y1, x2, y2, durationMs };
   if (holdStartMs !== undefined) params.holdStartMs = holdStartMs;
@@ -493,6 +502,11 @@ export async function runSwipeCommand(args, { isDrag = false } = {}) {
     estimateDurationMs: () =>
       (holdStartMs ?? 0) + estimateHumanDurationUpperBound(durationMs, values.human) + (holdEndMs ?? 0),
     message: `${isDrag ? 'Dragged' : 'Swiped'} (${x1}, ${y1}) -> (${x2}, ${y2}) in ${durationMs}ms${holdSuffix}`,
+    observe: values.observe,
+    observeDiff: values['observe-diff'],
+    settleMs,
+    speed: values.speed,
+    actionId: values['action-id'],
   });
 }
 
@@ -977,6 +991,7 @@ export async function runKeyCommand(args, { isHotkey = false } = {}) {
     action: { type: 'string', default: 'press' },
     repeat: { type: 'string', default: '1' },
     human: { type: 'boolean', default: false },
+    ...ACTION_SPEED_OPTIONS,
   });
   if (values.help) {
     process.stdout.write(isHotkey ? INPUT_HELP.hotkey : INPUT_HELP.key);
@@ -994,6 +1009,7 @@ export async function runKeyCommand(args, { isHotkey = false } = {}) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --action "${values.action}". Allowed: press, down, up.`);
   }
   const repeat = parseIntOpt(values.repeat, 'repeat', { min: 1, max: 50 });
+  const settleMs = parseIntOpt(values['settle-ms'], 'settle-ms', { min: 0, max: 5000 });
 
   const params = {
     key: parsed.canonical,
@@ -1011,5 +1027,10 @@ export async function runKeyCommand(args, { isHotkey = false } = {}) {
     rawTimeout: values.timeout,
     estimateDurationMs: () => repeat * 30,
     message: `Sent key action: ${parsed.canonical}${action !== 'press' ? ` (${action})` : ''}${repeat > 1 ? ` x${repeat}` : ''}`,
+    observe: values.observe,
+    observeDiff: values['observe-diff'],
+    settleMs,
+    speed: values.speed,
+    actionId: values['action-id'],
   });
 }

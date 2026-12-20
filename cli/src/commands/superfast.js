@@ -9,7 +9,15 @@ import {
   diffObservations,
   formatObservationText,
   matchSelectorOnElements,
+  applyTemplateVars,
 } from '../protocol/observe-utils.js';
+import {
+  deleteMacro,
+  listMacros,
+  loadMacro,
+  parseMacroVars,
+  saveMacro,
+} from './macros.js';
 import {
   ERROR_CODES,
   OBSERVE_FORMATS,
@@ -52,13 +60,20 @@ Options:
   -h, --help                       Show this help message
 `;
 
-export const WORKFLOW_HELP = `Usage: omnipilot workflow (--steps-file <path> | --steps '<json>') [options]
+export const WORKFLOW_HELP = `Usage: omnipilot workflow (--steps-file <path> | --steps '<json>' | --run <name> | --list-macros | --delete-macro <name>) [options]
 
 Execute a multi-step sequence in one call (agent-side primary, CLI sequential fallback for older agents).
+Supports parameterized macro save/replay stored in ~/.omnipilot/macros/<name>.json.
 
 Options:
   --steps-file <path>              Path to JSON file containing step array or { steps: [...] }
   --steps '<json>'                 Inline JSON array of workflow steps
+  --save <name>                    Save steps as a reusable macro (does not execute unless --run is set)
+  --description <text>             Optional description saved with --save
+  --run <name>                     Load and execute a saved macro by name
+  --var <key=value>                Template variable for {{key}} substitution (repeatable)
+  --list-macros                    List all saved macros
+  --delete-macro <name>            Delete a saved macro
   --stop-on-error                  Stop immediately when a step fails (default: true)
   --continue-on-error              Continue executing remaining steps after errors
   --keep-screen-on-minutes <0..120> Hold a temporary wake-lock lease during the workflow
@@ -859,6 +874,12 @@ export async function runWorkflowCommand(args) {
   const { values } = parseCommandArgs(args, {
     'steps-file': { type: 'string' },
     steps: { type: 'string' },
+    save: { type: 'string' },
+    description: { type: 'string' },
+    run: { type: 'string' },
+    var: { type: 'string', multiple: true },
+    'list-macros': { type: 'boolean', default: false },
+    'delete-macro': { type: 'string' },
     'stop-on-error': { type: 'boolean', default: true },
     'continue-on-error': { type: 'boolean', default: false },
     'keep-screen-on-minutes': { type: 'string', default: '0' },
@@ -872,24 +893,71 @@ export async function runWorkflowCommand(args) {
     return;
   }
 
-  if (Boolean(values['steps-file']) === Boolean(values.steps)) {
-    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'workflow requires either --steps-file or --steps (not both).');
+  if (values['list-macros']) {
+    const macros = await listMacros();
+    printResult({
+      json: values.json,
+      data: { macros },
+      lines: macros.length === 0
+        ? ['No saved macros.']
+        : macros.map((m) => `${m.name} (${m.stepCount} steps)${m.description ? ` — ${m.description}` : ''}`),
+    });
+    return;
+  }
+
+  if (values['delete-macro']) {
+    const out = await deleteMacro({ name: values['delete-macro'] });
+    printResult({
+      json: values.json,
+      data: out,
+      lines: [`Deleted macro "${out.name}".`],
+    });
+    return;
+  }
+
+  const vars = values.var ? parseMacroVars(values.var) : {};
+  const sourceCount = Number(Boolean(values['steps-file'])) + Number(Boolean(values.steps)) + Number(Boolean(values.run));
+  if (sourceCount !== 1) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'workflow requires exactly one of --steps-file, --steps, or --run.');
   }
   if (!SPEED_TIERS.has(values.speed)) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --speed "${values.speed}". Use fast, normal, or human.`);
   }
 
   let parsedSteps;
+  let macroMeta = null;
   if (values['steps-file']) {
     const raw = await fs.readFile(path.resolve(process.cwd(), values['steps-file']), 'utf8');
     const json = JSON.parse(raw);
     parsedSteps = Array.isArray(json) ? json : json?.steps;
-  } else {
+  } else if (values.steps) {
     const json = parseJsonOpt(values.steps, 'steps');
     parsedSteps = Array.isArray(json) ? json : json?.steps;
+  } else {
+    macroMeta = await loadMacro({ name: values.run, vars });
+    parsedSteps = macroMeta.steps;
   }
+
   if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'Workflow steps must be a non-empty JSON array.');
+  }
+
+  if (values.save) {
+    const saved = await saveMacro({
+      name: values.save,
+      steps: parsedSteps,
+      description: values.description,
+    });
+    printResult({
+      json: values.json,
+      data: { saved: true, macro: saved },
+      lines: [`Saved macro "${saved.name}" (${saved.stepCount} steps) to ${saved.path}`],
+    });
+    return;
+  }
+
+  if (!values.run && Object.keys(vars).length > 0) {
+    parsedSteps = applyTemplateVars(parsedSteps, vars);
   }
 
   const stopOnError = values['continue-on-error'] ? false : Boolean(values['stop-on-error']);
