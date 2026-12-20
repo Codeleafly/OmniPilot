@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.0.2';
 export const DEFAULT_HOST = '127.0.0.1';
 export const DEFAULT_PORT = 8765;
 export const DEFAULT_TIMEOUT_MS = 15_000;

@@ -1,4 +1,4 @@
-# Getting Started with OmniPilot (`v1.0.0`)
+# Getting Started with OmniPilot (`v1.0.2`)
 
 This guide walks through installing the **OmniPilot CLI (`omnipilot` / `omnic`)**, starting the multi-device WebSocket daemon, pairing your devices (**Android**, **Windows/Linux/macOS**, and **Chromium Browsers**), and setting up a production **VPS `wss://` TLS reverse proxy**.
 
@@ -20,10 +20,10 @@ npm install -g ./cli
 
 ### Option B — From a GitHub Release Archive
 
-Download `omnipilot-cli-v1.0.0.tar.gz` from [GitHub Releases](https://github.com/Codeleafly/OmniPilot/releases) and install globally:
+Download `omnipilot-cli-v1.0.2.tar.gz` from [GitHub Releases](https://github.com/Codeleafly/OmniPilot/releases) and install globally:
 
 ```bash
-npm install -g ./omnipilot-cli-v1.0.0.tar.gz
+npm install -g ./omnipilot-cli-v1.0.2.tar.gz
 ```
 
 *(On older Termux environments without `termux-exec`, run `termux-fix-shebang "$(command -v omnipilot)"` if the shebang needs patching.)*
@@ -32,7 +32,7 @@ npm install -g ./omnipilot-cli-v1.0.0.tar.gz
 
 ```bash
 command -v omnipilot omnic
-omnipilot --version   # prints: 1.0.0
+omnipilot --version   # prints: 1.0.2
 omnic --help
 ```
 
@@ -127,7 +127,7 @@ See [DESKTOP_AND_BROWSER_GUIDE.md](./DESKTOP_AND_BROWSER_GUIDE.md) for OS-specif
 
 Works on **Chrome, Edge, Brave, Opera, and Vivaldi** (Manifest V3, zero dependencies):
 
-1. Clone the repository (`extension/`) or download & unzip `omnipilot-browser-extension-v1.0.0.zip`.
+1. Clone the repository (`extension/`) or download & unzip `omnipilot-browser-extension-v1.0.2.zip`.
 2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
 3. Click the **OmniPilot Browser Bridge** toolbar icon, paste the connect URL, enable **Allow insecure ws://** if using `ws://`, and click **Connect**.
 
