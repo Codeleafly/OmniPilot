@@ -1,6 +1,6 @@
-# Android Companion Guide (`dev.omnipilot.app` v1.0.0)
+# Android Companion Guide (`dev.omnipilot.app` v1.0.2)
 
-OmniPilot for Android (`minSdk = 26` / Android 8.0, `targetSdk = 35` / Android 15, `versionCode = 3` / `ANDROID_VERSION_CODE`, `versionName = "1.0.0"`) provides **Native Android OS Automation without ADB, Shizuku, or root** via `AccessibilityService`, an optional `OmniPilotImeService` keyboard, `MediaProjection` + `AudioPlaybackCapture`, and flavor-isolated file access.
+OmniPilot for Android (`minSdk = 26` / Android 8.0, `targetSdk = 35` / Android 15, `versionCode = 4` / `ANDROID_VERSION_CODE`, `versionName = "1.0.2"`) provides **Native Android OS Automation without ADB, Shizuku, or root** via `AccessibilityService`, an optional `OmniPilotImeService` keyboard, `MediaProjection` + `AudioPlaybackCapture`, and flavor-isolated file access.
 
 ---
 
@@ -51,6 +51,6 @@ When sideloading `app-github-release.apk` on Android 13+, the OS hides the Acces
 | **`play`** | `app-play-release.aab` | **None** — Scoped Storage / SAF (`ACTION_OPEN_DOCUMENT_TREE`) | `android/app/src/play/` |
 
 ### Persistent Signing (`ci.yml` & `release.yml`)
-- **Versioning (`android/app/build.gradle.kts`):** `versionCode = 3` (overridable via `ANDROID_VERSION_CODE`), `versionName = "1.0.0"`.
+- **Versioning (`android/app/build.gradle.kts`):** `versionCode = 4` (overridable via `ANDROID_VERSION_CODE`), `versionName = "1.0.2"`.
 - **Release Signing (`.github/workflows/release.yml`):** Requires GitHub Actions Secrets `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` (wired to `ANDROID_KEYSTORE_PATH`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) to sign `:app:assembleGithubRelease` (`.apk`) and `:app:bundlePlayRelease` (`.aab`), and verifies the release APK certificate with `apksigner`.
 - **Persistent CI Debug Signing (`.github/workflows/ci.yml`):** When `ANDROID_DEBUG_KEYSTORE_BASE64`, `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, and `DEBUG_KEY_PASSWORD` secrets are configured, CI wires `ANDROID_DEBUG_KEYSTORE_*` to Gradle's `ciDebug` signing config so `app-github-debug.apk` keeps a stable certificate across CI builds (falling back to the default debug keystore on fork PRs).

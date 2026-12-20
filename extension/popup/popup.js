@@ -96,7 +96,7 @@ function renderLogs(logs) {
 function renderState(state) {
   if (!state) return;
 
-  els.versionSubtitle.textContent = `v${state.appVersion || '1.0.0'} (${state.browserName || 'Browser'})`;
+  els.versionSubtitle.textContent = `v${state.appVersion || '1.0.2'} (${state.browserName || 'Browser'})`;
   renderStatus(state);
 
   if (document.activeElement !== els.connectUrlInput && typeof state.connectUrl === 'string') {

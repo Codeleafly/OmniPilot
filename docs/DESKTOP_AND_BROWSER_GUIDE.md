@@ -2,7 +2,7 @@
 
 ---
 
-## 1. Desktop Companion Agent (`desktop/` — `omnipilot-agent` v1.0.0)
+## 1. Desktop Companion Agent (`desktop/` — `omnipilot-agent` v1.0.2)
 
 Built purely with Go `1.24` stdlib and native OS frameworks/syscalls (zero external `require` entries in `desktop/go.mod`).
 
@@ -22,7 +22,7 @@ omnipilot-agent --url "<ws_or_wss_url>" [options]
 | `--root-dir <path>` | User home | Root directory jail for `files` commands (`ls`, `read`, `write`, `mkdir`) |
 | `--name <name>` | Hostname | Custom device display name reported in `devices` |
 | `--state-dir <path>` | `~/.omnipilot` | Directory storing `agent_device_id` (`0600`) |
-| `--version` | — | Print `omnipilot-agent v1.0.0 (<platform>)` and exit |
+| `--version` | — | Print `omnipilot-agent v1.0.2 (<platform>)` and exit |
 
 ### Kill-Switches & Hotkeys
 - **Interactive Terminal (Windows, Linux, macOS):** Type `p` + Enter to Pause/Resume (`ERR_PAUSED_BY_USER`), `q` + Enter (or `Ctrl+C` / `SIGTERM`) to Disconnect.
@@ -66,10 +66,10 @@ omnipilot-agent --url "<ws_or_wss_url>" [options]
 
 ## 2. Chromium Browser Extension (`extension/` — OmniPilot Browser Bridge)
 
-Zero-dependency Manifest V3 extension (`platform: "browser"`, `v1.0.0`) supporting **Chrome, Edge, Brave, Opera, and Vivaldi**.
+Zero-dependency Manifest V3 extension (`platform: "browser"`, `v1.0.2`) supporting **Chrome, Edge, Brave, Opera, and Vivaldi**.
 
 ### Installation & Connection
-1. Clone the repo (`extension/`) or unzip `omnipilot-browser-extension-v1.0.0.zip`.
+1. Clone the repo (`extension/`) or unzip `omnipilot-browser-extension-v1.0.2.zip`.
 2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `extension/` directory.
 3. Click the **OmniPilot Browser Bridge** toolbar icon, paste the smart URL (`ws://.../?code=...` or `wss://.../?code=...`), check **Allow insecure ws://** if using `ws://`, and click **Connect**.
    - Toolbar badge states: `OFF` (disconnected), `...` (connecting/auth), `ON` (connected), `PAUSED` (kill-switch active).

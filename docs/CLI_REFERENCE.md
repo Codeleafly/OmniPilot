@@ -10,7 +10,7 @@ Available across commands:
 - `--target <id|platform|name>`: Route command to a specific connected device (`android`, `windows`, `linux`, `macos`, `browser`, exact `deviceId`, `deviceId` prefix, or `deviceName` substring).
 - `--json`: Emit machine-readable JSON (`{ "ok": true, ... }` or `{ "ok": false, "error": { "code", "message" } }`).
 - `--timeout <ms>`: Override command timeout (`100..900000`, default `15000`; `30000` for `files read`, `files write`, `shell`; `audio` and long gestures auto-scale above `15000`).
-- `-v, --version`: Print CLI version (`1.0.0`).
+- `-v, --version`: Print CLI version (`1.0.2`).
 - `-h, --help`: Print help (`omnic <cmd> --help` works on every subcommand).
 
 **Process Exit Codes:**

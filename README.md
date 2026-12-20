@@ -6,9 +6,9 @@ Repository: [https://github.com/Codeleafly/OmniPilot](https://github.com/Codelea
 
 OmniPilot separates **eyes and hands** from agent reasoning across five target platforms (`android`, `windows`, `linux`, `macos`, `browser`):
 - **`cli/` (`omnipilot` / `omnic` & `omnipilot-mcp`)**: Pure Node.js ESM CLI with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), **39** one-shot flag commands over **34** wire `DEVICE_COMMANDS`, parameterized macros, `cli/scripts/benchmark.mjs`, and a zero-dependency stdio MCP server (`omnipilot-mcp`, **18** annotated tools, protocol `2025-11-25`).
-- **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.0`) for Chrome, Edge, Brave, Opera, and Vivaldi providing DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
-- **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.0`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
-- **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose Material 3 companion app (`v1.0.0`) for **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService` for hardware-equivalent `CTRL+W` / `ALT+TAB` / `F1..F24` combos; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
+- **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.2`) for Chrome, Edge, Brave, Opera, and Vivaldi providing DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
+- **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.2`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
+- **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose Material 3 companion app (`v1.0.2`) for **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService` for hardware-equivalent `CTRL+W` / `ALT+TAB` / `F1..F24` combos; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
 - **`.agents/skills/omnipilot/` (`agentskills.io` Agent Skill)**: Portable, Markdown-only skill package ([`SKILL.md`](.agents/skills/omnipilot/SKILL.md) + `references/`) teaching Antigravity, Claude Code, OpenAI Codex CLI, and Gemini CLI how to run OmniPilot's observe-first MCP/CLI loop, Android Native & IME control, and error recovery safely.
 
 ---
@@ -64,7 +64,7 @@ npm install -g ./cli
 **Or directly from a GitHub Release CLI archive** (`omnipilot-cli-v*.tar.gz`):
 
 ```bash
-npm install -g ./omnipilot-cli-v1.0.0.tar.gz
+npm install -g ./omnipilot-cli-v1.0.2.tar.gz
 ```
 
 *(Note: `npm link` inside `cli/` also works for local development. On Termux, `#!/usr/bin/env node` works out of the box via `termux-exec`; if running an older Termux environment without `termux-exec` after a tarball install, run `termux-fix-shebang "$(command -v omnipilot)"`.)*
@@ -127,7 +127,7 @@ Install `app-github-release.apk` (or debug build) from [Releases](https://github
 Compatible with **Chrome, Edge, Brave, Opera, and Vivaldi** (Manifest V3).
 
 **Install unpacked:**
-1. Clone the repo (`extension/`) or download & unzip `omnipilot-browser-extension-v1.0.0.zip` from GitHub Releases.
+1. Clone the repo (`extension/`) or download & unzip `omnipilot-browser-extension-v1.0.2.zip` from GitHub Releases.
 2. Open `chrome://extensions` (or `edge://extensions`), enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder.
 
 **Connect & configure:**
@@ -177,7 +177,7 @@ omnipilot-agent --url "wss://pilot.yourdomain.com/?code=K9M4-P2X7" --allow-shell
 - `--root-dir <path>`: Root directory accessible to `files` commands (default: user home directory)
 - `--name <name>`: Custom device display name (default: system hostname)
 - `--state-dir <path>`: Directory to persist `agent_device_id` (default: `~/.omnipilot`)
-- `--version`: Print agent version (`omnipilot-agent v1.0.0 (<platform>)`) and exit
+- `--version`: Print agent version (`omnipilot-agent v1.0.2 (<platform>)`) and exit
 
 **Desktop Safety Controls:**
 - Interactive terminal kill-switch (all desktop platforms): type `p` + Enter to Pause/Resume, `q` + Enter (or `Ctrl+C` / `SIGTERM`) to Disconnect.
@@ -366,7 +366,7 @@ When sideloading the APK on Android 13 or newer, the OS disables Accessibility s
 | **`github`** | `.apk` | `MANAGE_EXTERNAL_STORAGE` (All Files `/sdcard/`) | `android/app/src/github/` |
 | **`play`** | `.aab` | **None** — Scoped Storage / SAF (`ACTION_OPEN_DOCUMENT_TREE`) | `android/app/src/play/` |
 
-Android builds default to `versionCode = 3` (overridable via `ANDROID_VERSION_CODE`) and `versionName = "1.0.0"`. Release builds in `.github/workflows/release.yml` require persistent signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), and CI debug builds in `.github/workflows/ci.yml` optionally apply `ANDROID_DEBUG_KEYSTORE_BASE64` (`DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) so debug APKs preserve a stable signing certificate across runs.
+Android builds default to `versionCode = 4` (overridable via `ANDROID_VERSION_CODE`) and `versionName = "1.0.2"`. Release builds in `.github/workflows/release.yml` require persistent signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), and CI debug builds in `.github/workflows/ci.yml` optionally apply `ANDROID_DEBUG_KEYSTORE_BASE64` (`DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) so debug APKs preserve a stable signing certificate across runs.
 
 GitHub Releases (`v*` tags via `.github/workflows/release.yml`) publish **10 artifacts**:
 - `app-github-release.apk` and `app-play-release.aab`

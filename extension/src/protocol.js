@@ -3,7 +3,7 @@
  * shared between the MV3 extension service worker and Node unit tests.
  */
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.0.2';
 export const BINARY_CHUNK_SIZE = 512 * 1024;
 export const MAX_BINARY_META_BYTES = 1024 * 1024;
 
