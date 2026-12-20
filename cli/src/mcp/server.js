@@ -969,7 +969,7 @@ function createMcpContext({
     return { snapshot, binary: res.binary || null, imageMime };
   }
 
-  async function smartSettle({ target, prevHash = null, diff = false, maxWaitMs = 1000, timeoutMs = DEFAULT_TIMEOUT_MS, signal = undefined }) {
+  async function smartSettle({ target, prevHash = null, prevSnapshot = null, diff = false, maxWaitMs = 1000, timeoutMs = DEFAULT_TIMEOUT_MS, signal = undefined }) {
     const start = Date.now();
     let lastHash = null;
     let lastObs = null;
@@ -1001,6 +1001,30 @@ function createMcpContext({
 
     if (!lastObs) {
       lastObs = (await fetchObs({ target, compact: true, diff, timeoutMs, signal })).snapshot;
+    } else if (diff && prevSnapshot) {
+      const computedDiff = diffObservations(prevSnapshot, lastObs);
+      if (computedDiff.full) {
+        lastObs = { ...lastObs, full: true, reason: computedDiff.reason };
+      } else {
+        lastObs = {
+          timestamp: lastObs.timestamp,
+          screen: lastObs.screen,
+          activePackage: lastObs.activePackage,
+          activeWindow: lastObs.activeWindow,
+          screenOn: lastObs.screenOn,
+          keyguardLocked: lastObs.keyguardLocked,
+          keepAwake: lastObs.keepAwake,
+          hash: lastObs.hash,
+          full: false,
+          unchanged: computedDiff.unchanged,
+          diff: {
+            added: computedDiff.added,
+            removed: computedDiff.removed,
+            changed: computedDiff.changed,
+          },
+        };
+      }
+      lastObs.snapshotText = formatObservationText(lastObs);
     }
     lastObs.settledMs = Date.now() - start;
     return lastObs;
@@ -1061,10 +1085,12 @@ function createMcpContext({
 
     validateCommandParams(action, params);
 
+    let prevSnapshot = null;
     let prevHash = null;
     if (returnObserve) {
       const cached = await ipcCall({ action: 'daemon.observe_cache', params: { action: 'get' }, target, timeoutMs: 2000, signal }).catch(() => null);
-      prevHash = cached?.ok ? (cached.data?.snapshot?.hash || null) : null;
+      prevSnapshot = cached?.ok ? (cached.data?.snapshot || null) : null;
+      prevHash = prevSnapshot?.hash || null;
     }
 
     let res;
@@ -1102,6 +1128,7 @@ function createMcpContext({
       obs = await smartSettle({
         target,
         prevHash,
+        prevSnapshot,
         diff: observeDiff,
         maxWaitMs: speedToSettleMs(speed || 'normal', settleMs ?? defaultSettleOverride),
         timeoutMs,

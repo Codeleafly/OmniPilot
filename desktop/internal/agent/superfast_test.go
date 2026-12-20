@@ -2,12 +2,16 @@ package agent
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"testing"
 
 	"github.com/Codeleafly/OmniPilot/desktop/internal/protocol"
+	"github.com/Codeleafly/OmniPilot/desktop/internal/safety"
 )
 
 func TestBuildCompactSnapshotAndMatchSelector(t *testing.T) {
@@ -64,5 +68,74 @@ func TestWaitConditionsMatch(t *testing.T) {
 	}
 	if waitConditionsMatch(elems, "Chrome", protocol.WaitForParams{TextGone: "passed"}) {
 		t.Fatalf("expected textGone to fail when text is present")
+	}
+}
+
+func TestActionCacheStoresErrorsAndAvoidsStaleOrderEviction(t *testing.T) {
+	d := &Dispatcher{Gate: safety.NewGate(false, false)}
+	st := d.state()
+
+	st.setAction("a1", "executed", map[string]any{"x": 1}, nil)
+	res, hit, err := st.getCachedActionResult("a1")
+	if !hit || err != nil {
+		t.Fatalf("expected cached success, got hit=%v err=%v", hit, err)
+	}
+	m, ok := res.(map[string]any)
+	if !ok || m["deduplicated"] != true {
+		t.Fatalf("expected deduplicated flag, got %#v", res)
+	}
+
+	st.recordActionError("a2", protocol.CauseTargetNotFound)
+	_, hit2, err2 := st.getCachedActionResult("a2")
+	if !hit2 || err2 == nil {
+		t.Fatalf("expected cached failure error, got hit=%v err=%v", hit2, err2)
+	}
+
+	// Pause error should NOT be cached
+	st.recordActionError("a3", safety.ErrPausedByUser)
+	if _, hit3, _ := st.getCachedActionResult("a3"); hit3 {
+		t.Fatalf("expected ErrPausedByUser not to be cached")
+	}
+
+	// Updating an existing action ID should keep it valid
+	st.setAction("a1", "executed", map[string]any{"x": 2}, nil)
+	res3, hit3, err3 := st.getCachedActionResult("a1")
+	if !hit3 || err3 != nil || res3.(map[string]any)["x"] != 2 {
+		t.Fatalf("expected updated value for a1, got %#v err=%v", res3, err3)
+	}
+}
+
+func TestComputeObserveDiff(t *testing.T) {
+	e1 := protocol.UiElementDto{Text: "One", ResourceID: "id1", ClassName: "Button", Center: protocol.PointDto{X: 10, Y: 20}, Clickable: true}
+	e2 := protocol.UiElementDto{Text: "Two", ResourceID: "id2", ClassName: "Button", Center: protocol.PointDto{X: 30, Y: 40}, Clickable: true}
+	s1 := buildCompactSnapshot([]protocol.UiElementDto{e1}, "Win", true, false, 50)
+	s2 := buildCompactSnapshot([]protocol.UiElementDto{e1, e2}, "Win", true, false, 50)
+
+	diffSame := computeObserveDiff(&s1, &s1)
+	if len(diffSame["added"].([]any)) != 0 || len(diffSame["removed"].([]any)) != 0 {
+		t.Fatalf("expected empty diff for identical snapshots, got %#v", diffSame)
+	}
+	diffChanged := computeObserveDiff(&s1, &s2)
+	if len(diffChanged["added"].([]any)) != 1 || len(diffChanged["removed"].([]any)) != 0 {
+		t.Fatalf("expected 1 added and 0 removed, got %#v", diffChanged)
+	}
+}
+
+func TestTransformImageBytesInvalidInputFallsBackSafely(t *testing.T) {
+	raw := []byte("not-a-png")
+	out, tr, ok := transformImageBytes(raw, 200, 75, "jpeg", nil)
+	if ok || tr != nil || !bytes.Equal(out, raw) {
+		t.Fatalf("expected safe fallback on invalid PNG bytes")
+	}
+}
+
+func TestExecuteWorkflowPausedAbortsImmediately(t *testing.T) {
+	gate := safety.NewGate(false, false)
+	gate.TogglePaused()
+	d := &Dispatcher{Gate: gate}
+	raw := json.RawMessage(`{"steps":[{"type":"wait_ms","durationMs":10}]}`)
+	_, err := d.executeWorkflow(context.Background(), nil, "wf-1", raw)
+	if !errors.Is(err, safety.ErrPausedByUser) {
+		t.Fatalf("expected ErrPausedByUser, got %v", err)
 	}
 }

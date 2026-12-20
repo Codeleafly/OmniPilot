@@ -19,6 +19,7 @@ import (
 
 	"github.com/Codeleafly/OmniPilot/desktop/internal/auth"
 	"github.com/Codeleafly/OmniPilot/desktop/internal/protocol"
+	"github.com/Codeleafly/OmniPilot/desktop/internal/safety"
 )
 
 const (
@@ -83,6 +84,14 @@ func (s *runtimeState) setAction(actionID, status string, result any, cmdErr *pr
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	if _, existed := s.actions[actionID]; existed {
+		for i, k := range s.actionOrder {
+			if k == actionID {
+				s.actionOrder = append(s.actionOrder[:i], s.actionOrder[i+1:]...)
+				break
+			}
+		}
+	}
 	s.actions[actionID] = cachedActionEntry{
 		ActionID:  actionID,
 		Status:    status,
@@ -108,6 +117,60 @@ func (s *runtimeState) pruneLocked() {
 		if _, ok := s.actions[oldest]; ok {
 			delete(s.actions, oldest)
 		}
+	}
+}
+
+func (s *runtimeState) getCachedActionResult(actionID string) (any, bool, error) {
+	entry, ok := s.getAction(actionID)
+	if !ok {
+		return nil, false, nil
+	}
+	if entry.Status == "executed" {
+		if m, isMap := entry.Result.(map[string]any); isMap {
+			copied := make(map[string]any, len(m)+2)
+			for k, v := range m {
+				copied[k] = v
+			}
+			copied["deduplicated"] = true
+			copied["actionId"] = actionID
+			return copied, true, nil
+		}
+		return entry.Result, true, nil
+	}
+	if entry.Error != nil {
+		return nil, true, fmt.Errorf("%s: %s", entry.Error.Code, entry.Error.Message)
+	}
+	return nil, true, errors.New("cached action failed")
+}
+
+func (s *runtimeState) recordActionError(actionID string, err error) {
+	if actionID == "" || err == nil {
+		return
+	}
+	if errors.Is(err, safety.ErrPausedByUser) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return
+	}
+	code := mapErrorCode(err)
+	s.setAction(actionID, "failed", nil, &protocol.CmdErrorDto{
+		Code:    code,
+		Message: err.Error(),
+	})
+}
+
+func (d *Dispatcher) maybeAttachObserve(ctx context.Context, sender BinarySender, id string, env protocol.SelectorEnvelope, res map[string]any) {
+	if (!env.ReturnObserve && !env.ObserveDiff) || res == nil {
+		return
+	}
+	if env.SettleMs != nil && *env.SettleMs > 0 {
+		wait := *env.SettleMs
+		if wait > 2000 {
+			wait = 2000
+		}
+		d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(wait)*time.Millisecond)
+	}
+	rawObs, _ := json.Marshal(map[string]any{"compact": true, "diff": env.ObserveDiff})
+	if obs, oerr := d.executeObserve(ctx, sender, id, rawObs); oerr == nil {
+		res["observation"] = obs
 	}
 }
 
@@ -250,6 +313,36 @@ func buildCompactSnapshot(elems []protocol.UiElementDto, activeWin string, compa
 	}
 }
 
+func computeObserveDiff(prev, curr *observeSnapshot) map[string]any {
+	if prev.Hash == curr.Hash {
+		return map[string]any{"added": []any{}, "removed": []any{}, "changed": []any{}}
+	}
+	keyOf := func(el map[string]any) string {
+		pt, _ := el["center"].(protocol.PointDto)
+		return fmt.Sprintf("%v|%v|%v|%d,%d", el["resourceId"], el["className"], el["text"], pt.X, pt.Y)
+	}
+	prevSet := make(map[string]map[string]any, len(prev.Elements))
+	for _, el := range prev.Elements {
+		prevSet[keyOf(el)] = el
+	}
+	currSet := make(map[string]bool, len(curr.Elements))
+	added := make([]any, 0)
+	for _, el := range curr.Elements {
+		k := keyOf(el)
+		currSet[k] = true
+		if _, ok := prevSet[k]; !ok {
+			added = append(added, el)
+		}
+	}
+	removed := make([]any, 0)
+	for k, el := range prevSet {
+		if !currSet[k] {
+			removed = append(removed, el)
+		}
+	}
+	return map[string]any{"added": added, "removed": removed, "changed": []any{}}
+}
+
 func (d *Dispatcher) executeObserve(ctx context.Context, sender BinarySender, id string, rawParams json.RawMessage) (any, error) {
 	p, err := protocol.ParseObserve(rawParams)
 	if err != nil {
@@ -285,11 +378,10 @@ func (d *Dispatcher) executeObserve(ctx context.Context, sender BinarySender, id
 	}
 
 	if p.Diff && prev != nil && prev.ActiveWindow == snap.ActiveWindow {
-		if prev.Hash == snap.Hash {
-			res["full"] = false
-			res["unchanged"] = true
-			res["diff"] = map[string]any{"added": []any{}, "removed": []any{}, "changed": []any{}}
-		}
+		diff := computeObserveDiff(prev, &snap)
+		res["full"] = false
+		res["unchanged"] = prev.Hash == snap.Hash
+		res["diff"] = diff
 	}
 
 	if p.Screenshot == "thumb" || p.Screenshot == "full" {
@@ -423,9 +515,9 @@ func (d *Dispatcher) executeScreenshotEnhanced(ctx context.Context, sender Binar
 	if err != nil {
 		return nil, err
 	}
-	outBytes, transform, _ := transformImageBytes(capRes.PngBytes, extra.MaxWidth, extra.Quality, extra.Format, extra.Crop)
+	outBytes, transform, transformed := transformImageBytes(capRes.PngBytes, extra.MaxWidth, extra.Quality, extra.Format, extra.Crop)
 	mime := "image/png"
-	if extra.Format == "jpeg" {
+	if transformed && extra.Format == "jpeg" {
 		mime = "image/jpeg"
 	}
 
@@ -446,11 +538,15 @@ func (d *Dispatcher) executeScreenshotEnhanced(ctx context.Context, sender Binar
 			if ferr != nil {
 				break
 			}
-			fb, _, _ := transformImageBytes(fCap.PngBytes, extra.MaxWidth, extra.Quality, extra.Format, extra.Crop)
+			fb, _, fTransformed := transformImageBytes(fCap.PngBytes, extra.MaxWidth, extra.Quality, extra.Format, extra.Crop)
+			fMime := "image/png"
+			if fTransformed && extra.Format == "jpeg" {
+				fMime = "image/jpeg"
+			}
 			seriesFrames = append(seriesFrames, map[string]any{
 				"index":     i,
 				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
-				"format":    strings.TrimPrefix(mime, "image/"),
+				"format":    strings.TrimPrefix(fMime, "image/"),
 				"base64":    base64.StdEncoding.EncodeToString(fb),
 			})
 		}
@@ -687,6 +783,11 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 	if err != nil {
 		return nil, err
 	}
+	if p.ActionID != "" {
+		if cached, hit, cerr := d.state().getCachedActionResult(p.ActionID); hit {
+			return cached, cerr
+		}
+	}
 	stopOnError := true
 	if p.StopOnError != nil {
 		stopOnError = *p.StopOnError
@@ -708,6 +809,9 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 	results := make([]map[string]any, 0, len(p.Steps))
 	stoppedAt := any(nil)
 	for i, rawStep := range p.Steps {
+		if d.Gate.IsPaused() {
+			return nil, safety.ErrPausedByUser
+		}
 		var hdr struct {
 			Type       string `json:"type"`
 			ActionID   string `json:"actionId,omitempty"`
@@ -729,7 +833,7 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 		case "wait_ms":
 			if hdr.DurationMs > 0 {
 				if !d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(hdr.DurationMs)*time.Millisecond) {
-					stepErr = context.Canceled
+					stepErr = safety.ErrPausedByUser
 				}
 			}
 			stepData = map[string]any{"waitedMs": hdr.DurationMs}
@@ -745,6 +849,9 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 			stepData, stepErr = d.execute(ctx, sender, id, hdr.Type, rawStep, nil)
 		}
 		if stepErr != nil {
+			if errors.Is(stepErr, safety.ErrPausedByUser) {
+				return nil, safety.ErrPausedByUser
+			}
 			results = append(results, map[string]any{
 				"index":    i,
 				"type":     hdr.Type,
@@ -779,6 +886,9 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 		if obs, oerr := d.executeObserve(ctx, sender, id, json.RawMessage(`{"compact":true}`)); oerr == nil {
 			out["finalObserve"] = obs
 		}
+	}
+	if p.ActionID != "" {
+		d.state().setAction(p.ActionID, "executed", out, nil)
 	}
 	return out, nil
 }

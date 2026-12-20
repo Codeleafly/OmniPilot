@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  ERROR_CODES,
+  ExtensionProtocolError,
   compactDomElements,
   matchSelectorOnElements,
   validateSelector,
@@ -32,4 +34,14 @@ test('extension compacts DOM elements and resolves exact before partial selector
 
   const partial = matchSelectorOnElements(compacted.elements, { text: 'Save', contains: true });
   assert.deepEqual(partial.map((e) => e.ref), ['e1', 'e2']);
+
+  const missingRef = matchSelectorOnElements(compacted.elements, { ref: 'e999' });
+  assert.deepEqual(missingRef, []);
+});
+
+test('ExtensionProtocolError preserves structured details for ambiguous selectors', () => {
+  const details = { candidates: [{ ref: 'e1', text: 'Save' }, { ref: 'e2', text: 'Save' }] };
+  const err = new ExtensionProtocolError(ERROR_CODES.ERR_AMBIGUOUS_TARGET, 'Ambiguous', details);
+  assert.equal(err.code, 'ERR_AMBIGUOUS_TARGET');
+  assert.deepEqual(err.details, details);
 });

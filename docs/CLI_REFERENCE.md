@@ -1,6 +1,6 @@
-# OmniPilot CLI Reference (`omnipilot` / `omnic` v1.0.0)
+# OmniPilot CLI Reference (`omnipilot` / `omnic` & `omnipilot-mcp`)
 
-OmniPilot exposes **34 CLI commands** (5 daemon/IPC commands and 29 device action commands/shorthands backed by 29 wire `DEVICE_COMMANDS`).
+OmniPilot exposes **39 CLI commands** (5 daemon/IPC commands and 34 device action commands/shorthands backed by **34** wire `DEVICE_COMMANDS`), **17** protocol `ERROR_CODES`, and the zero-dependency stdio MCP server **`omnipilot-mcp`** (**18** annotated tools, protocol `2025-11-25`).
 
 ---
 
@@ -57,14 +57,53 @@ omnic stop [--timeout <ms>] [--json]
 
 ---
 
-## 2. Capture & Inspection Commands
+## 2. Capture, Fast Perception & Automation Control Commands
+
+### `omnic observe`
+Fast compact UI tree perception with deterministic refs (`e1..eN`), optional structural diffs, optional thumbnails, and live NDJSON delta watching.
+```bash
+omnic observe [--compact | --full-tree] [--diff] [--interactive-only] [--screenshot none|thumb|full] [--max-elements <1..500>] [--format json|text] [--watch] [--interval-ms <100..5000>] [--max-events <1..1000>] [--out-dir ./screenshots_omniC] [--target <dev>] [--timeout <ms>] [--json]
+```
+- `--format text` reduces token usage by 5x–10x compared to full JSON bounds trees.
+- `--diff` returns only `added`/`changed`/`removed` elements vs the last cached observation.
+- `--watch` streams NDJSON deltas whenever the screen hash changes (default `--interval-ms 250`, `--max-events 20`).
+
+### `omnic workflow`
+Execute a multi-step sequence in one call (agent-side primary, CLI sequential fallback for older agents), or manage parameterized macros stored in `~/.omnipilot/macros/<name>.json`.
+```bash
+omnic workflow (--steps-file <path> | --steps '<json>' | --run <name> | --list-macros | --delete-macro <name>) [--save <name>] [--description <text>] [--var <key=value>]... [--stop-on-error | --continue-on-error] [--keep-screen-on-minutes <0..120>] [--no-final-observe] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--timeout <ms>] [--json]
+```
+- Supported step types (max `50` steps): `launch`, `observe`, `tap_selector`, `type_selector`, `tap`, `type`, `key`, `hotkey`, `swipe`, `scroll`, `wait_for`, `wait_ms`, `screenshot`, `open_url`, `clipboard`, `capture_series`.
+- `--save <name>` saves steps without executing; `--var key=value` substitutes `{{key}}` placeholders. Macro names match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` (blocks path traversal).
+
+### `omnic wait-for`
+Wait until UI state matches without polling screenshots (zero PNG overhead).
+```bash
+omnic wait-for [--text <str>] [--text-contains <str>] [--text-gone <str>] [--content-desc <str>] [--content-desc-contains <str>] [--content-desc-gone <str>] [--resource-id <str>] [--package <str>] [--class-name <str>] [--timeout-ms <100..300000>] [--interval-ms <60..2000>] [--target <dev>] [--json]
+```
+- At least one condition is required. Uses event-driven waiting on Android (`uiEventSeq`) and `MutationObserver` on Browser Extension, with polling fallback for Desktop/older agents.
+
+### `omnic action-status`
+Query the daemon (and optionally device agent) idempotency cache for an `actionId` after `ERR_TIMEOUT`.
+```bash
+omnic action-status [--action-id <id> | <id>] [--target <dev>] [--json]
+```
+- Never blind-retry mutating actions when `status` is `unknown`; call `omnic observe` to verify screen state first.
+
+### `omnic screen-keep-awake`
+Control the reversible session keep-awake lease (never modifies system `SCREEN_OFF_TIMEOUT` or bypasses a secure lockscreen).
+```bash
+omnic screen-keep-awake <on|off|status> [--timeout-min <1..120>] [--target <dev>] [--json]
+```
+- Android caps individual `WakeLock` leases at `15` minutes and releases on pause, disconnect, or service timeout. Desktop maintains a software lease; Browser reports `supported: false`.
 
 ### `omnic screenshot`
-Capture a PNG screenshot and its paired UI coordinate JSON file.
+Capture a PNG (or scaled JPEG / crop / frame series) screenshot and its paired UI coordinate JSON file.
 ```bash
-omnic screenshot [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto|accessibility|projection|desktop|browser] [--target <dev>] [--timeout <ms>] [--json]
+omnic screenshot [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto|accessibility|projection|desktop|browser] [--max-width <64..4096>] [--quality <1..100>] [--format png|jpeg] [--crop <x,y,w,h>] [--frames <1..12>] [--interval-ms <50..5000>] [--contact-sheet] [--target <dev>] [--timeout <ms>] [--json]
 ```
-- Writes `<out-dir>/<name>.png` and `<out-dir>/<name>.json` (default `shot_<UTC_timestamp>`).
+- Default behavior (no extra flags) writes `<out-dir>/<name>.png` and `<out-dir>/<name>.json` (default `shot_<UTC_timestamp>`).
+- `--max-width`, `--quality`, `--format jpeg`, `--crop`, `--frames`, `--interval-ms`, and `--contact-sheet` optimize bandwidth for visual/canvas/motion loops (`--contact-sheet` stitches frames into a single numbered grid on Android; Desktop returns `frames[]` series).
 - `--method`:
   - `auto` (default): Chooses the native capture backend for the target platform.
   - `accessibility`: Android 11+ (`API 30+`) `AccessibilityService.takeScreenshot()`.
@@ -72,7 +111,7 @@ omnic screenshot [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--
   - `browser`: Chromium Extension `captureVisibleTab` (normalized to CSS viewport pixels).
   - `desktop`: Desktop OS native capture.
   - Platform validation: Browser Extension accepts `auto` or `browser` only (rejects `desktop`, `accessibility`, `projection`, and `webview` with `ERR_INVALID_PAYLOAD`); Android accepts `auto`, `accessibility`, or `projection` (rejects `desktop`, `browser`, `webview`); Desktop captures natively (`captureMethod: "desktop"`, rejects `browser`, `webview`).
-- JSON stdout keys: `ok`, `screenshot_path`, `ui_json_path`, `element_count`, `screen`, `active_package`, `active_window`, `capture_method`, `bytes`.
+- JSON stdout keys: `ok`, `screenshot_path`, `ui_json_path`, `element_count`, `screen`, `active_package`, `active_window`, `capture_method`, `bytes` (plus optional `capture_transform`, `contact_sheet`, `frame_paths`, `series_fallback`).
 
 ### `omnic ui-tree`
 Dump the current UI hierarchy (Accessibility / UIA / AT-SPI2 / AXUIElement / DOM + Open Shadow DOM) without capturing an image.
@@ -96,14 +135,15 @@ omnic audio [--duration <1..60>] [--source internal|mic] [--out-dir ./audio_omni
 
 ### `omnic tap` & `omnic long-press`
 ```bash
-omnic tap --x <0..100000> --y <0..100000> [--duration <1..60000>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
-omnic long-press --x <0..100000> --y <0..100000> [--duration <1..60000>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
+omnic tap (--x <0..100000> --y <0..100000> | --text <str> | --content-desc <str> | --resource-id <str> | --class-name <str> | --ref <eN>) [--nth <0..1000>] [--duration <1..60000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
+omnic long-press (--x <0..100000> --y <0..100000> | --text <str> | --content-desc <str> | --resource-id <str> | --class-name <str> | --ref <eN>) [--nth <0..1000>] [--duration <1..60000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
 ```
 - Default `--duration`: `50` ms (`tap`), `600` ms (`long-press`).
+- Pass either `(x, y)` or semantic selector flags (not both). Ambiguous matches return `ERR_AMBIGUOUS_TARGET` with `details.candidates`.
 
 ### `omnic click`
 ```bash
-omnic click --x <0..100000> --y <0..100000> [--button left|right|middle] [--clicks <1..5>] [--duration <1..60000>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
+omnic click (--x <0..100000> --y <0..100000> | --text <str> | --content-desc <str> | --resource-id <str> | --class-name <str> | --ref <eN>) [--nth <0..1000>] [--button left|right|middle] [--clicks <1..5>] [--duration <1..60000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--jitter <0..200>] [--target <dev>] [--json]
 ```
 - Defaults: `--button left`, `--clicks 1`, `--duration 50`. On Android, `right` maps to a `>= 600ms` long-press.
 
@@ -115,14 +155,14 @@ omnic move (--x <int> --y <int> | --waypoints '[[x,y],...]') [--duration <0..600
 
 ### `omnic scroll`
 ```bash
-omnic scroll [--x <int> --y <int>] (--direction up|down|left|right [--amount <1..100>] | --dx <-100..100> --dy <-100..100>) [--duration <0..60000>] [--human] [--target <dev>] [--json]
+omnic scroll [--x <int> --y <int>] (--direction up|down|left|right [--amount <1..100>] | --dx <-100..100> --dy <-100..100>) [--duration <0..60000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--target <dev>] [--json]
 ```
 - Defaults: `--amount 3`, `--duration 200` ms.
 
 ### `omnic swipe` & `omnic drag`
 ```bash
-omnic swipe --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration <1..60000>] [--hold-start-ms <0..30000>] [--hold-end-ms <0..30000>] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]
-omnic drag  --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 150] [--hold-end-ms 100] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]
+omnic swipe --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration <1..60000>] [--hold-start-ms <0..30000>] [--hold-end-ms <0..30000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]
+omnic drag  --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 150] [--hold-end-ms 100] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]
 ```
 - `drag` is an alias for `swipe` with default precision holds (`150ms` start, `100ms` end). Total span `holdStartMs + durationMs + holdEndMs <= 60000`.
 
@@ -166,14 +206,14 @@ omnic rapid-tap --x <int> --y <int> [--count <1..50>] [--interval-ms 40] [--dura
 
 ### `omnic type`
 ```bash
-omnic type --text "<string>" [--clear] [--submit] [--mode auto|paste|step] [--delay-ms <0..2000>] [--human] [--target <dev>] [--json]
+omnic type --text "<string>" [--into-text <str> | --into-desc <str> | --into-id <str> | --into-class <str> | --into-ref <eN>] [--into-nth <0..1000>] [--clear] [--submit] [--mode auto|paste|step] [--delay-ms <0..2000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--target <dev>] [--json]
 ```
 - Default `--delay-ms`: `35` when `--mode step`, `42` when `--human` (non-`paste`), otherwise `0`.
 
 ### `omnic key` & `omnic hotkey`
 ```bash
-omnic key    --key  <KEY|MOD+KEY> [--action press|down|up] [--repeat <1..50>] [--human] [--target <dev>] [--json]
-omnic hotkey --keys <MOD+KEY>     [--action press|down|up] [--repeat <1..50>] [--human] [--target <dev>] [--json]
+omnic key    --key  <KEY|MOD+KEY> [--action press|down|up] [--repeat <1..50>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--target <dev>] [--json]
+omnic hotkey --keys <MOD+KEY>     [--action press|down|up] [--repeat <1..50>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--human] [--target <dev>] [--json]
 ```
 - Up to 5 keys per chord. Supported modifiers & aliases: `CTRL`/`LCTRL`/`RCTRL` (`CONTROL`), `ALT`/`LALT`/`RALT` (`OPTION`), `SHIFT`/`LSHIFT`/`RSHIFT`, `META`/`LWIN`/`RWIN` (`WIN`, `SUPER`, `CMD`, `COMMAND`).
 - Supported primary keys: `A`..`Z`, `0`..`9`, `F1`..`F24` (`F1`..`F20` on macOS), `NUMPAD_0`..`NUMPAD_9`, `NUMPAD_ADD`/`SUB`/`MUL`/`DIV`/`DECIMAL`/`ENTER`, `HOME`, `BACK`, `RECENTS`, `NOTIFICATIONS`, `QUICK_SETTINGS`, `POWER_DIALOG`, `LOCK_SCREEN`, `TAKE_SCREENSHOT`, `ENTER` (`RETURN`), `ESCAPE` (`ESC`), `TAB`, `SPACE`, `BACKSPACE`, `DELETE` (`DEL`), `INSERT` (`INS`), `END`, `PAGE_UP` (`PGUP`), `PAGE_DOWN` (`PGDN`), `UP`, `DOWN`, `LEFT`, `RIGHT`, `DPAD_UP`/`DOWN`/`LEFT`/`RIGHT`/`CENTER`, `CAPS_LOCK`, `NUM_LOCK`, `SCROLL_LOCK`, `PRINT_SCREEN` (`PRTSC`/`PRINTSCREEN`), `PAUSE`, `MENU`, `APPS`, punctuation (`MINUS`, `EQUALS`, `PLUS`, `LEFT_BRACKET`, `RIGHT_BRACKET`, `BACKSLASH`, `SEMICOLON`, `APOSTROPHE`, `GRAVE`, `COMMA`, `PERIOD`, `SLASH`), and media keys (`VOLUME_UP`, `VOLUME_DOWN`, `VOLUME_MUTE`, `MEDIA_PLAY_PAUSE`, `MEDIA_NEXT`, `MEDIA_PREV`, `MEDIA_STOP`).
@@ -184,13 +224,13 @@ omnic hotkey --keys <MOD+KEY>     [--action press|down|up] [--repeat <1..50>] [-
 
 ### `omnic launch`
 ```bash
-omnic launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args '["..."]'] [--target <dev>] [--json]
+omnic launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args '["..."]'] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--target <dev>] [--json]
 ```
 - Launches Android app/activity, Desktop executable/app, or focuses/opens matching Browser tab.
 
 ### `omnic open-url`
 ```bash
-omnic open-url --url "<https://...>" [--target <dev>] [--json]
+omnic open-url --url "<https://...>" [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <0..5000>] [--action-id <id>] [--target <dev>] [--json]
 ```
 - Enforces `http://` / `https://` on Android (`ERR_INVALID_PAYLOAD` otherwise); rejects `javascript:`, `vbscript:`, `data:` on Browser (`ERR_USER_DENIED`).
 
@@ -240,4 +280,26 @@ omnic files mkdir --path "<dir>" [--target <dev>] [--json]
 **Desktop only** (`ERR_UNSUPPORTED` on Android and Browser Extension). Requires `--allow-shell` on `omnipilot-agent`.
 ```bash
 omnic shell --cmd "<command>" [--cwd "<dir>"] [--shell <name>] [--target <dev>] [--timeout 30000] [--json]
+```
+
+---
+
+## 5. MCP Stdio Server (`omnipilot-mcp`)
+
+Zero-dependency JSON-RPC 2.0 stdio server reusing the local `omnipilot serve` daemon (protocol `2025-11-25`, compatible with `2025-06-18`, `2025-03-26`, `2024-11-05`).
+
+```bash
+omnipilot-mcp [--target <dev>] [--out-dir ./screenshots_omniC] [-v|--version] [-h|--help]
+```
+- Environment overrides: `OMNIPILOT_HOME`, `OMNIPILOT_TARGET`, `OMNIPILOT_OUT_DIR`.
+- Exposes **18** annotated tools: `omni_status`, `omni_devices`, `omni_observe`, `omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`, `omni_workflow`, `omni_wait_for`, `omni_screenshot`, `omni_action_status`, `omni_screen_keep_awake`, `omni_clipboard`, `omni_device_info`.
+- See [`.agents/skills/omnipilot/references/mcp-playbook.md`](../.agents/skills/omnipilot/references/mcp-playbook.md) for client config JSON and tool schemas.
+
+---
+
+## 6. Benchmark Runner (`cli/scripts/benchmark.mjs`)
+
+Zero-dependency benchmark script measuring cold compact observe, diff observe, full PNG screenshot, scaled JPEG thumbnail screenshot, and keep-awake status latency/bytes against a live target:
+```bash
+node cli/scripts/benchmark.mjs [--target android] [--json]
 ```

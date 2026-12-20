@@ -1588,8 +1588,12 @@
         }
         case 'resolve_selector': {
           const selector = params?.selector || {};
-          if (selector.ref && globalThis.__omniPilotLastRefs?.[selector.ref]) {
-            return { ok: true, data: { element: globalThis.__omniPilotLastRefs[selector.ref] } };
+          if (selector.ref) {
+            const hit = globalThis.__omniPilotLastRefs?.[selector.ref];
+            if (!hit) {
+              return makeError('ERR_TARGET_NOT_FOUND', `Cached ref "${selector.ref}" not found; run observe first.`);
+            }
+            return { ok: true, data: { element: hit } };
           }
           const tree = collectUiTree({ includeAll: true });
           const raw = (tree.elements || []).map((el, i) => ({ ref: `e${i + 1}`, ...el }));
@@ -1653,44 +1657,60 @@
           const timeoutMs = Math.min(300_000, Math.max(100, conds.timeoutMs || 15_000));
           const start = Date.now();
           const check = () => {
+            ensureNotAborted(token);
             const tree = collectUiTree({ includeAll: false });
             const elems = Array.isArray(tree.elements) ? tree.elements : [];
-            const texts = elems.map((e) => String(e.text || '').trim());
-            const descs = elems.map((e) => String(e.contentDesc || '').trim());
-            const ids = elems.map((e) => String(e.resourceId || '').trim());
-            const classes = elems.map((e) => String(e.className || '').trim());
+            const texts = elems.map((e) => String(e.text || '').trim().toLowerCase());
+            const descs = elems.map((e) => String(e.contentDesc || '').trim().toLowerCase());
+            const ids = elems.map((e) => String(e.resourceId || '').trim().toLowerCase());
+            const classes = elems.map((e) => String(e.className || '').trim().toLowerCase());
             const origin = String(window.location.origin || '').toLowerCase();
             if (conds.packageName && !origin.includes(String(conds.packageName).toLowerCase())) return { ok: false, tree };
-            if (conds.text && !texts.some((t) => t === conds.text)) return { ok: false, tree };
-            if (conds.textContains && !texts.some((t) => t.toLowerCase().includes(conds.textContains.toLowerCase()))) return { ok: false, tree };
-            if (conds.textGone && texts.some((t) => t.toLowerCase().includes(conds.textGone.toLowerCase()))) return { ok: false, tree };
-            if (conds.contentDesc && !descs.some((d) => d === conds.contentDesc)) return { ok: false, tree };
-            if (conds.contentDescContains && !descs.some((d) => d.toLowerCase().includes(conds.contentDescContains.toLowerCase()))) return { ok: false, tree };
-            if (conds.contentDescGone && descs.some((d) => d.toLowerCase().includes(conds.contentDescGone.toLowerCase()))) return { ok: false, tree };
-            if (conds.resourceId && !ids.some((id) => id.toLowerCase() === conds.resourceId.toLowerCase())) return { ok: false, tree };
-            if (conds.className && !classes.some((c) => c.toLowerCase().includes(conds.className.toLowerCase()))) return { ok: false, tree };
+            if (conds.text && !texts.some((t) => t === String(conds.text).trim().toLowerCase())) return { ok: false, tree };
+            if (conds.textContains && !texts.some((t) => t.includes(String(conds.textContains).toLowerCase()))) return { ok: false, tree };
+            if (conds.textGone && texts.some((t) => t.includes(String(conds.textGone).toLowerCase()))) return { ok: false, tree };
+            if (conds.contentDesc && !descs.some((d) => d === String(conds.contentDesc).trim().toLowerCase())) return { ok: false, tree };
+            if (conds.contentDescContains && !descs.some((d) => d.includes(String(conds.contentDescContains).toLowerCase()))) return { ok: false, tree };
+            if (conds.contentDescGone && descs.some((d) => d.includes(String(conds.contentDescGone).toLowerCase()))) return { ok: false, tree };
+            if (conds.resourceId && !ids.some((id) => id.includes(String(conds.resourceId).toLowerCase()))) return { ok: false, tree };
+            if (conds.className && !classes.some((c) => c.includes(String(conds.className).toLowerCase()))) return { ok: false, tree };
             return { ok: true, tree };
           };
           const initial = check();
           if (initial.ok) {
             return { ok: true, data: { found: true, elapsedMs: Date.now() - start, lastSeen: initial.tree } };
           }
-          const foundRes = await new Promise((resolve) => {
+          const foundRes = await new Promise((resolve, reject) => {
             let done = false;
             let observer = null;
             let timer = null;
             let debounce = null;
-            const finish = (found, tree) => {
-              if (done) return;
-              done = true;
+            let abortPoll = null;
+            const cleanup = () => {
               if (observer) observer.disconnect();
               if (timer) clearTimeout(timer);
               if (debounce) clearTimeout(debounce);
+              if (abortPoll) clearInterval(abortPoll);
+            };
+            const finish = (found, tree) => {
+              if (done) return;
+              done = true;
+              cleanup();
               resolve({ found, elapsedMs: Date.now() - start, lastSeen: tree });
             };
+            const fail = (err) => {
+              if (done) return;
+              done = true;
+              cleanup();
+              reject(err);
+            };
             const evaluate = () => {
-              const r = check();
-              if (r.ok) finish(true, r.tree);
+              try {
+                const r = check();
+                if (r.ok) finish(true, r.tree);
+              } catch (err) {
+                fail(err);
+              }
             };
             if (typeof MutationObserver === 'function' && document.documentElement) {
               observer = new MutationObserver(() => {
@@ -1702,9 +1722,18 @@
               });
               observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
             }
+            abortPoll = setInterval(() => {
+              if (token !== abortCounter) {
+                fail(Object.assign(new Error('Remote control is paused by user.'), { code: 'ERR_PAUSED_BY_USER' }));
+              }
+            }, 80);
             timer = setTimeout(() => {
-              const last = check();
-              finish(last.ok, last.tree);
+              try {
+                const last = check();
+                finish(last.ok, last.tree);
+              } catch (err) {
+                fail(err);
+              }
             }, timeoutMs);
           });
           return { ok: true, data: foundRes };

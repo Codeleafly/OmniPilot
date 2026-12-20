@@ -131,6 +131,7 @@ async function sendInputAction({
   const timeoutMs = resolveAutoTimeout(rawTimeout, estimateDurationMs());
   const wantObserve = Boolean(observe || observeDiff);
 
+  let prevSnapshot = null;
   let prevHash = null;
   if (wantObserve) {
     const cachedRes = await sendIpcCommand({
@@ -139,7 +140,8 @@ async function sendInputAction({
       target,
       timeoutMs: 2000,
     }).catch(() => null);
-    prevHash = cachedRes?.ok ? (cachedRes.data?.snapshot?.hash || null) : null;
+    prevSnapshot = cachedRes?.ok ? (cachedRes.data?.snapshot || null) : null;
+    prevHash = prevSnapshot?.hash || null;
   }
 
   let res;
@@ -186,6 +188,7 @@ async function sendInputAction({
     obsData = await smartSettleObserve({
       target,
       prevHash,
+      prevSnapshot,
       diff: Boolean(observeDiff),
       maxWaitMs: speedToSettleMs(speed || 'normal', settleMs),
       timeoutMs,

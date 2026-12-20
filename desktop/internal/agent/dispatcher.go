@@ -222,8 +222,8 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 	case "tap", "long_press":
 		env := protocol.ExtractSelectorEnvelope(rawParams)
 		if env.ActionID != "" {
-			if cached, ok := d.state().getAction(env.ActionID); ok {
-				return cached.Result, nil
+			if cached, hit, cerr := d.state().getCachedActionResult(env.ActionID); hit {
+				return cached, cerr
 			}
 		}
 		var pt protocol.PointDto
@@ -236,6 +236,7 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 			var err error
 			pt, matchedLabel, err = d.resolveSelectorPoint(ctx, env.Selector)
 			if err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
 			var rawDur struct {
@@ -246,15 +247,18 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 				dur = rawDur.DurationMs
 			}
 			if err := d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: dur}); err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
 		} else {
 			p, err := protocol.ParseTap(rawParams, command == "long_press")
 			if err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
 			pt = protocol.PointDto{X: p.X, Y: p.Y}
 			if err := d.Driver.Tap(ctx, p); err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
 		}
@@ -262,6 +266,7 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if matchedLabel != "" {
 			res["matched"] = matchedLabel
 		}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
 		if env.ActionID != "" {
 			d.state().setAction(env.ActionID, "executed", res, nil)
 		}
@@ -270,13 +275,14 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 	case "click":
 		env := protocol.ExtractSelectorEnvelope(rawParams)
 		if env.ActionID != "" {
-			if cached, ok := d.state().getAction(env.ActionID); ok {
-				return cached.Result, nil
+			if cached, hit, cerr := d.state().getCachedActionResult(env.ActionID); hit {
+				return cached, cerr
 			}
 		}
 		if env.Selector != nil {
-			pt, _, err := d.resolveSelectorPoint(ctx, env.Selector)
+			pt, matchedLabel, err := d.resolveSelectorPoint(ctx, env.Selector)
 			if err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
 			var cp protocol.ClickParams
@@ -293,9 +299,14 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 				cp.DurationMs = 50
 			}
 			if err := d.Driver.Click(ctx, cp); err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
-			res := map[string]any{"dispatched": true, "x": pt.X, "y": pt.Y}
+			res := map[string]any{"dispatched": true, "x": pt.X, "y": pt.Y, "button": cp.Button, "clicks": cp.Clicks}
+			if matchedLabel != "" {
+				res["matched"] = matchedLabel
+			}
+			d.maybeAttachObserve(ctx, sender, id, env, res)
 			if env.ActionID != "" {
 				d.state().setAction(env.ActionID, "executed", res, nil)
 			}
@@ -303,14 +314,22 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		}
 		p, err := protocol.ParseClick(rawParams)
 		if err != nil {
+			d.state().recordActionError(env.ActionID, err)
 			return nil, err
 		}
 		if err := d.Driver.Click(ctx, p); err != nil {
+			d.state().recordActionError(env.ActionID, err)
 			return nil, err
 		}
-		return map[string]any{"dispatched": true, "x": p.X, "y": p.Y, "button": p.Button, "clicks": p.Clicks}, nil
+		res := map[string]any{"dispatched": true, "x": p.X, "y": p.Y, "button": p.Button, "clicks": p.Clicks}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		if env.ActionID != "" {
+			d.state().setAction(env.ActionID, "executed", res, nil)
+		}
+		return res, nil
 
 	case "move":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
 		p, err := protocol.ParseMove(rawParams)
 		if err != nil {
 			return nil, err
@@ -318,9 +337,12 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if err := d.Driver.Move(ctx, p); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": true}, nil
+		res := map[string]any{"dispatched": true}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		return res, nil
 
 	case "scroll":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
 		p, err := protocol.ParseScroll(rawParams)
 		if err != nil {
 			return nil, err
@@ -328,9 +350,12 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if err := d.Driver.Scroll(ctx, p); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": true}, nil
+		res := map[string]any{"dispatched": true}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		return res, nil
 
 	case "swipe":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
 		p, err := protocol.ParseSwipe(rawParams)
 		if err != nil {
 			return nil, err
@@ -338,7 +363,9 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if err := d.Driver.Swipe(ctx, p); err != nil {
 			return nil, err
 		}
-		return map[string]any{"dispatched": true}, nil
+		res := map[string]any{"dispatched": true}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		return res, nil
 
 	case "pinch":
 		p, err := protocol.ParsePinch(rawParams)
@@ -406,39 +433,40 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 	case "type":
 		env := protocol.ExtractSelectorEnvelope(rawParams)
 		if env.ActionID != "" {
-			if cached, ok := d.state().getAction(env.ActionID); ok {
-				return cached.Result, nil
+			if cached, hit, cerr := d.state().getCachedActionResult(env.ActionID); hit {
+				return cached, cerr
 			}
 		}
 		p, err := protocol.ParseType(rawParams)
 		if err != nil {
+			d.state().recordActionError(env.ActionID, err)
 			return nil, err
 		}
 		if env.Selector != nil {
 			pt, _, rerr := d.resolveSelectorPoint(ctx, env.Selector)
 			if rerr != nil {
+				d.state().recordActionError(env.ActionID, rerr)
 				return nil, rerr
 			}
 			if err := d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: 50}); err != nil {
+				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
 			d.Gate.AwaitDelayUnlessPaused(ctx, 80*time.Millisecond)
 		}
 		if err := d.Driver.TypeText(ctx, p); err != nil {
+			d.state().recordActionError(env.ActionID, err)
 			return nil, err
 		}
 		res := map[string]any{"typed": true, "length": len(p.Text), "mode": p.Mode}
-		if env.ReturnObserve {
-			if obs, oerr := d.executeObserve(ctx, sender, id, json.RawMessage(`{"compact":true}`)); oerr == nil {
-				res["observation"] = obs
-			}
-		}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
 		if env.ActionID != "" {
 			d.state().setAction(env.ActionID, "executed", res, nil)
 		}
 		return res, nil
 
 	case "key":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
 		p, err := protocol.ParseKey(rawParams)
 		if err != nil {
 			return nil, err
@@ -446,9 +474,12 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if err := d.Driver.KeyCombo(ctx, p); err != nil {
 			return nil, err
 		}
-		return map[string]any{"performed": true, "key": p.Key, "action": p.Action}, nil
+		res := map[string]any{"performed": true, "key": p.Key, "action": p.Action}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		return res, nil
 
 	case "launch":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
 		p, err := protocol.ParseLaunch(rawParams)
 		if err != nil {
 			return nil, err
@@ -457,9 +488,12 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"launched": launched}, nil
+		res := map[string]any{"launched": launched}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		return res, nil
 
 	case "open_url":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
 		u, err := protocol.ParseOpenURL(rawParams)
 		if err != nil {
 			return nil, err
@@ -467,7 +501,9 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		if err := d.Driver.OpenURL(ctx, u); err != nil {
 			return nil, err
 		}
-		return map[string]any{"opened": u}, nil
+		res := map[string]any{"opened": u}
+		d.maybeAttachObserve(ctx, sender, id, env, res)
+		return res, nil
 
 	case "windows":
 		p, err := protocol.ParseWindows(rawParams)

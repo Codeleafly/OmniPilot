@@ -192,11 +192,12 @@ server {
 
 ---
 
-## 6. First Smoke Test
+## 6. First Smoke Test (and Optional MCP Setup)
 
 ```bash
 omnic devices --json
+omnic observe --compact --format text
 omnic screenshot --json
 ```
 
-This saves `./screenshots_omniC/shot_<timestamp>.png` and `./screenshots_omniC/shot_<timestamp>.json` in your current working directory. Next, read [AI_AGENT_GUIDE.md](./AI_AGENT_GUIDE.md) or [CLI_REFERENCE.md](./CLI_REFERENCE.md).
+This saves `./screenshots_omniC/shot_<timestamp>.png` and `./screenshots_omniC/shot_<timestamp>.json` in your current working directory. For MCP-capable AI agents (Claude Code, Antigravity, Cursor, Codex), point your client at `omnipilot-mcp` (**18** annotated stdio tools reusing the same daemon). Next, read [AI_AGENT_GUIDE.md](./AI_AGENT_GUIDE.md), [CLI_REFERENCE.md](./CLI_REFERENCE.md), or [`.agents/skills/omnipilot/references/mcp-playbook.md`](../.agents/skills/omnipilot/references/mcp-playbook.md).

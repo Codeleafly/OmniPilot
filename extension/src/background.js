@@ -132,8 +132,8 @@ function nowHms() {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
-function makeErr(code, message) {
-  return new ExtensionProtocolError(code, message);
+function makeErr(code, message, details = undefined) {
+  return new ExtensionProtocolError(code, message, details);
 }
 
 function safeOrigin(url) {
@@ -727,7 +727,7 @@ async function sendTabCommand(tabId, command, params = {}) {
     throw makeErr(ERROR_CODES.ERR_INTERNAL, 'Page script returned an empty response.');
   }
   if (!res.ok) {
-    throw makeErr(res.error?.code || ERROR_CODES.ERR_INTERNAL, res.error?.message || 'Page command failed.');
+    throw makeErr(res.error?.code || ERROR_CODES.ERR_INTERNAL, res.error?.message || 'Page command failed.', res.error?.details);
   }
   return res.data ?? {};
 }
@@ -869,37 +869,71 @@ function requestConfirmation(title, description, command, timeoutMs = 25_000) {
   return next;
 }
 
-async function normalizeScreenshotPngToViewport(pngBytes, targetWidth, targetHeight) {
-  if (
-    !Number.isFinite(targetWidth) ||
-    !Number.isFinite(targetHeight) ||
-    targetWidth <= 0 ||
-    targetHeight <= 0 ||
-    typeof createImageBitmap !== 'function' ||
-    typeof OffscreenCanvas !== 'function' ||
-    typeof Blob !== 'function'
-  ) {
-    return pngBytes;
+let lastObserveSnapshot = null;
+
+async function transformScreenshotBytes(pngBytes, targetWidth, targetHeight, params = {}) {
+  if (typeof createImageBitmap !== 'function' || typeof OffscreenCanvas !== 'function' || typeof Blob !== 'function') {
+    return { bytes: pngBytes, mime: 'image/png', transform: null };
   }
+  const wantFormat = params?.format === 'jpeg' ? 'jpeg' : 'png';
+  const quality = Number.isInteger(params?.quality) ? Math.min(100, Math.max(1, params.quality)) : 80;
+  const maxWidth = Number.isInteger(params?.maxWidth) ? Math.min(4096, Math.max(64, params.maxWidth)) : null;
+  const crop = params?.crop && Number.isInteger(params.crop.w) && Number.isInteger(params.crop.h) ? params.crop : null;
 
   let bitmap = null;
   try {
     bitmap = await createImageBitmap(new Blob([pngBytes], { type: 'image/png' }));
-    if (bitmap.width === targetWidth && bitmap.height === targetHeight) {
-      return pngBytes;
+    let baseW = bitmap.width;
+    let baseH = bitmap.height;
+    if (Number.isFinite(targetWidth) && Number.isFinite(targetHeight) && targetWidth > 0 && targetHeight > 0) {
+      const aspectDiff = Math.abs(bitmap.width / targetWidth - bitmap.height / targetHeight);
+      if (aspectDiff <= 0.08) {
+        baseW = targetWidth;
+        baseH = targetHeight;
+      }
     }
-    const aspectDiff = Math.abs(bitmap.width / targetWidth - bitmap.height / targetHeight);
-    if (aspectDiff > 0.08) {
-      return pngBytes;
+
+    if (!crop && !maxWidth && wantFormat === 'png' && bitmap.width === baseW && bitmap.height === baseH) {
+      return { bytes: pngBytes, mime: 'image/png', transform: null };
     }
-    const canvas = new OffscreenCanvas(targetWidth, targetHeight);
+
+    const srcScaleX = bitmap.width / baseW;
+    const srcScaleY = bitmap.height / baseH;
+    const sx = crop ? Math.max(0, Math.min(bitmap.width - 1, Math.round(crop.x * srcScaleX))) : 0;
+    const sy = crop ? Math.max(0, Math.min(bitmap.height - 1, Math.round(crop.y * srcScaleY))) : 0;
+    const sw = crop ? Math.max(1, Math.min(bitmap.width - sx, Math.round(crop.w * srcScaleX))) : bitmap.width;
+    const sh = crop ? Math.max(1, Math.min(bitmap.height - sy, Math.round(crop.h * srcScaleY))) : bitmap.height;
+
+    let dstW = crop ? Math.max(1, Math.round(crop.w)) : baseW;
+    let dstH = crop ? Math.max(1, Math.round(crop.h)) : baseH;
+    let scale = 1.0;
+    if (maxWidth && dstW > maxWidth) {
+      scale = maxWidth / dstW;
+      dstW = maxWidth;
+      dstH = Math.max(1, Math.round(dstH * scale));
+    }
+
+    const canvas = new OffscreenCanvas(dstW, dstH);
     const ctx = canvas.getContext('2d');
-    if (!ctx) return pngBytes;
-    ctx.drawImage(bitmap, 0, 0, targetWidth, targetHeight);
-    const scaledBlob = await canvas.convertToBlob({ type: 'image/png' });
-    return new Uint8Array(await scaledBlob.arrayBuffer());
+    if (!ctx) return { bytes: pngBytes, mime: 'image/png', transform: null };
+    ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, dstW, dstH);
+    const mime = wantFormat === 'jpeg' ? 'image/jpeg' : 'image/png';
+    const blob = await canvas.convertToBlob(wantFormat === 'jpeg' ? { type: mime, quality: quality / 100 } : { type: mime });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const transform = (crop || maxWidth || wantFormat === 'jpeg')
+      ? {
+          scale,
+          offsetX: crop ? crop.x : 0,
+          offsetY: crop ? crop.y : 0,
+          width: dstW,
+          height: dstH,
+          format: wantFormat,
+          ...(crop ? { crop } : {}),
+        }
+      : null;
+    return { bytes, mime, transform };
   } catch {
-    return pngBytes;
+    return { bytes: pngBytes, mime: 'image/png', transform: null };
   } finally {
     bitmap?.close?.();
   }
@@ -946,9 +980,9 @@ async function handleScreenshotCommand(id, params) {
 
   const screen = uiData.screen || { width: tab.width || 1280, height: tab.height || 720, densityDpi: 96, rotation: 0 };
   const rawPngBytes = base64ToUint8Array(dataUrl.slice(prefix.length));
-  const pngBytes = await normalizeScreenshotPngToViewport(rawPngBytes, screen.width, screen.height);
-  const sha256 = await sha256Hex(pngBytes);
-  const chunks = splitBinaryChunks(pngBytes, BINARY_CHUNK_SIZE);
+  const { bytes: outBytes, mime, transform } = await transformScreenshotBytes(rawPngBytes, screen.width, screen.height, params);
+  const sha256 = await sha256Hex(outBytes);
+  const chunks = splitBinaryChunks(outBytes, BINARY_CHUNK_SIZE);
   const totalChunks = chunks.length;
 
   for (let i = 0; i < totalChunks; i++) {
@@ -959,7 +993,7 @@ async function handleScreenshotCommand(id, params) {
       {
         id,
         kind: 'screenshot',
-        mime: 'image/png',
+        mime,
         chunkIndex: i,
         totalChunks,
         sha256,
@@ -980,6 +1014,8 @@ async function handleScreenshotCommand(id, params) {
     activeWindow: uiData.activeWindow || tab.title || '',
     url: tab.url || '',
     captureMethod: 'browser',
+    format: mime === 'image/jpeg' ? 'jpeg' : 'png',
+    ...(transform ? { captureTransform: transform } : {}),
     hasBinary: true,
     totalChunks,
     sha256,
@@ -1476,16 +1512,43 @@ async function executeCommand(id, command, params = {}) {
       const tab = await resolveTargetTab();
       assertTabAutomatable(tab);
       const obs = await sendTabCommand(tab.id, 'observe', params);
+      const hashInput = [
+        obs.activePackage || '',
+        obs.activeWindow || '',
+        ...(Array.isArray(obs.elements) ? obs.elements : []).map((el) => `${el.text || ''}|${el.contentDesc || ''}|${el.resourceId || ''}|${el.center?.x ?? ''},${el.center?.y ?? ''}`),
+      ].join('\n');
+      const hash = (await sha256Hex(hashInput)).slice(0, 16);
+      const prev = lastObserveSnapshot;
+      lastObserveSnapshot = { activePackage: obs.activePackage || '', activeWindow: obs.activeWindow || '', hash, elements: obs.elements || [] };
+      const enriched = { ...obs, hash };
+      if (params.diff && prev && prev.activePackage === lastObserveSnapshot.activePackage && prev.activeWindow === lastObserveSnapshot.activeWindow) {
+        if (prev.hash === hash) {
+          enriched.full = false;
+          enriched.unchanged = true;
+          enriched.diff = { added: [], removed: [], changed: [] };
+        } else {
+          const keyOf = (el) => `${el.resourceId || ''}|${el.className || ''}|${el.text || ''}|${el.contentDesc || ''}|${el.center?.x ?? ''},${el.center?.y ?? ''}`;
+          const prevMap = new Map(prev.elements.map((e) => [keyOf(e), e]));
+          const currKeys = new Set(lastObserveSnapshot.elements.map(keyOf));
+          enriched.full = false;
+          enriched.unchanged = false;
+          enriched.diff = {
+            added: lastObserveSnapshot.elements.filter((e) => !prevMap.has(keyOf(e))),
+            removed: prev.elements.filter((e) => !currKeys.has(keyOf(e))).map((e) => ({ ref: e.ref, text: e.text, contentDesc: e.contentDesc, resourceId: e.resourceId, center: e.center })),
+            changed: [],
+          };
+        }
+      }
       if (params.screenshot === 'thumb' || params.screenshot === 'full') {
         const shot = await handleScreenshotCommand(id, {
           includeUi: false,
           ...(params.screenshot === 'thumb' ? { maxWidth: 360, format: 'jpeg', quality: 72 } : {}),
         }).catch(() => null);
         if (shot?.hasBinary) {
-          return { ...obs, hasBinary: true, totalChunks: shot.totalChunks, sha256: shot.sha256, captureTransform: shot.captureTransform };
+          return { ...enriched, hasBinary: true, totalChunks: shot.totalChunks, sha256: shot.sha256, captureTransform: shot.captureTransform };
         }
       }
-      return obs;
+      return enriched;
     }
     case 'wait_for': {
       validateWaitForParams(params);
@@ -1500,12 +1563,14 @@ async function executeCommand(id, command, params = {}) {
       const results = [];
       let stoppedAt = null;
       for (let i = 0; i < steps.length; i++) {
+        if (runtime.paused) throw makeErr(ERROR_CODES.ERR_PAUSED_BY_USER, 'Remote control is paused in OmniPilot Browser Bridge.');
         const step = steps[i];
         const t0 = Date.now();
         try {
           let data;
           if (step.type === 'wait_ms') {
-            await new Promise((r) => setTimeout(r, Math.max(0, step.durationMs || 0)));
+            const ok = await awaitDelayUnlessPaused(Math.max(0, step.durationMs || 0));
+            if (!ok) throw makeErr(ERROR_CODES.ERR_PAUSED_BY_USER, 'Remote control is paused in OmniPilot Browser Bridge.');
             data = { waitedMs: step.durationMs || 0 };
           } else if (step.type === 'tap_selector') {
             data = await executeCommand(id, 'tap', step);
@@ -1520,7 +1585,19 @@ async function executeCommand(id, command, params = {}) {
           }
           results.push({ index: i, type: step.type, status: 'ok', ms: Date.now() - t0, actionId: step.actionId, data });
         } catch (err) {
-          results.push({ index: i, type: step.type, status: 'error', ms: Date.now() - t0, actionId: step.actionId, error: { code: err?.code || ERROR_CODES.ERR_INTERNAL, message: err?.message || String(err) } });
+          if (err?.code === ERROR_CODES.ERR_PAUSED_BY_USER) throw err;
+          results.push({
+            index: i,
+            type: step.type,
+            status: 'error',
+            ms: Date.now() - t0,
+            actionId: step.actionId,
+            error: {
+              code: err?.code || ERROR_CODES.ERR_INTERNAL,
+              message: err?.message || String(err),
+              ...(err?.details ? { details: err.details } : {}),
+            },
+          });
           if (stopOnError) {
             stoppedAt = i;
             break;
@@ -1531,6 +1608,7 @@ async function executeCommand(id, command, params = {}) {
       if (params.finalObserve !== false && stoppedAt === null) {
         out.finalObserve = await executeCommand(id, 'observe', { compact: true }).catch(() => null);
       }
+      if (actionId) setCachedAction(actionId, 'executed', out);
       return out;
     }
     case 'screenshot':
@@ -1543,11 +1621,15 @@ async function executeCommand(id, command, params = {}) {
       });
     }
     case 'tap':
+    case 'long_press':
     case 'click':
     case 'type': {
       const tab = await resolveTargetTab();
       assertTabAutomatable(tab);
-      let dispatchParams = params;
+      let dispatchParams = command === 'long_press'
+        ? { ...params, durationMs: params.durationMs ?? 600 }
+        : params;
+      let matchedLabel;
       if (params.selector) {
         validateSelector(params.selector);
         const resolved = await sendTabCommand(tab.id, 'resolve_selector', { selector: params.selector });
@@ -1555,17 +1637,19 @@ async function executeCommand(id, command, params = {}) {
         if (!el?.center) {
           throw makeErr(ERROR_CODES.ERR_TARGET_NOT_FOUND, 'Matched DOM element has no center coordinates.');
         }
+        matchedLabel = el.text || el.contentDesc || el.ref;
         if (command === 'type') {
           await sendTabCommand(tab.id, 'tap', { x: el.center.x, y: el.center.y, durationMs: 50 });
-          dispatchParams = { ...params };
+          dispatchParams = { ...dispatchParams };
           delete dispatchParams.selector;
         } else {
-          dispatchParams = { ...params, x: el.center.x, y: el.center.y };
+          dispatchParams = { ...dispatchParams, x: el.center.x, y: el.center.y };
           delete dispatchParams.selector;
         }
       }
       const out = await sendTabCommand(tab.id, command, dispatchParams);
-      if (params.returnObserve) {
+      if (matchedLabel) out.matched = matchedLabel;
+      if (params.returnObserve || params.observeDiff) {
         const obs = await sendTabCommand(tab.id, 'observe', { compact: true }).catch(() => null);
         if (obs) out.observation = obs;
       }
@@ -1583,18 +1667,26 @@ async function executeCommand(id, command, params = {}) {
     case 'rotate': {
       const tab = await resolveTargetTab();
       assertTabAutomatable(tab);
-      return sendTabCommand(tab.id, command, params);
+      const out = await sendTabCommand(tab.id, command, params);
+      if (params.returnObserve || params.observeDiff) {
+        const obs = await sendTabCommand(tab.id, 'observe', { compact: true }).catch(() => null);
+        if (obs) out.observation = obs;
+      }
+      if (actionId) setCachedAction(actionId, 'executed', out);
+      return out;
     }
-    case 'long_press': {
-      const tab = await resolveTargetTab();
-      assertTabAutomatable(tab);
-      return sendTabCommand(tab.id, 'long_press', {
-        ...params,
-        durationMs: params.durationMs ?? 600,
-      });
+    case 'key': {
+      const out = await handleKeyCommand(params);
+      if (params.returnObserve || params.observeDiff) {
+        const tab = await resolveTargetTab().catch(() => null);
+        if (tab && !isRestrictedBrowserUrl(tab.url)) {
+          const obs = await sendTabCommand(tab.id, 'observe', { compact: true }).catch(() => null);
+          if (obs) out.observation = obs;
+        }
+      }
+      if (actionId) setCachedAction(actionId, 'executed', out);
+      return out;
     }
-    case 'key':
-      return handleKeyCommand(params);
     case 'combo':
       return handleComboCommand(params);
     case 'open_url': {
@@ -1645,11 +1737,17 @@ async function handleCommandRequest(msg) {
     sendCommandResponse(id, true, data, null);
   } catch (err) {
     const code = err?.code || ERROR_CODES.ERR_INTERNAL;
+    const message = err?.message || String(err);
+    const aid = params?.actionId;
+    if (aid && command !== 'action_status' && code !== ERROR_CODES.ERR_PAUSED_BY_USER && code !== ERROR_CODES.ERR_TIMEOUT) {
+      setCachedAction(aid, 'failed', null, { code, message, ...(err?.details ? { details: err.details } : {}) });
+    }
     const label = command === 'browser' ? `browser ${params?.action || ''}`.trim() : command;
     recordLog(`${label} (${code})`, false);
     sendCommandResponse(id, false, null, {
       code,
-      message: err?.message || String(err),
+      message,
+      ...(err?.details ? { details: err.details } : {}),
     });
   }
 }

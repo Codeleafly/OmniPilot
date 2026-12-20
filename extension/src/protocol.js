@@ -28,10 +28,11 @@ export const ERROR_CODES = Object.freeze({
 });
 
 export class ExtensionProtocolError extends Error {
-  constructor(code, message) {
+  constructor(code, message, details = undefined) {
     super(message);
     this.name = 'ExtensionProtocolError';
     this.code = code;
+    if (details !== undefined) this.details = details;
   }
 }
 

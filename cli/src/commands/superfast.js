@@ -68,7 +68,7 @@ Supports parameterized macro save/replay stored in ~/.omnipilot/macros/<name>.js
 Options:
   --steps-file <path>              Path to JSON file containing step array or { steps: [...] }
   --steps '<json>'                 Inline JSON array of workflow steps
-  --save <name>                    Save steps as a reusable macro (does not execute unless --run is set)
+  --save <name>                    Save steps as a reusable macro (saves without executing)
   --description <text>             Optional description saved with --save
   --run <name>                     Load and execute a saved macro by name
   --var <key=value>                Template variable for {{key}} substitution (repeatable)
@@ -310,6 +310,7 @@ export async function fetchObservation({
 export async function smartSettleObserve({
   target = undefined,
   prevHash = null,
+  prevSnapshot = null,
   diff = false,
   maxWaitMs = 1000,
   pollIntervalMs = 80,
@@ -352,9 +353,37 @@ export async function smartSettleObserve({
 
   if (!lastObs) {
     lastObs = await fetchObservation({ target, compact: true, diff, interactiveOnly, maxElements, timeoutMs });
-  } else if (diff) {
-    // Recompute diff against prior snapshot? We already cached lastObs; just return snapshot cleanly.
-    lastObs.settledMs = Date.now() - start;
+  } else if (diff && prevSnapshot) {
+    const computedDiff = diffObservations(prevSnapshot, lastObs);
+    if (computedDiff.full) {
+      lastObs = {
+        ...lastObs,
+        full: true,
+        reason: computedDiff.reason,
+        settledMs: Date.now() - start,
+      };
+      lastObs.snapshotText = formatObservationText(lastObs);
+    } else {
+      lastObs = {
+        timestamp: lastObs.timestamp,
+        screen: lastObs.screen,
+        activePackage: lastObs.activePackage,
+        activeWindow: lastObs.activeWindow,
+        screenOn: lastObs.screenOn,
+        keyguardLocked: lastObs.keyguardLocked,
+        keepAwake: lastObs.keepAwake,
+        hash: lastObs.hash,
+        full: false,
+        unchanged: computedDiff.unchanged,
+        diff: {
+          added: computedDiff.added,
+          removed: computedDiff.removed,
+          changed: computedDiff.changed,
+        },
+        settledMs: Date.now() - start,
+      };
+      lastObs.snapshotText = formatObservationText(lastObs);
+    }
   } else {
     lastObs.settledMs = Date.now() - start;
   }

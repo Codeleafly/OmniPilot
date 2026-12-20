@@ -234,8 +234,21 @@ object SuperfastSupport {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
-    fun buildCompactElementsJson(elements: List<UiElementDto>, maxElements: Int = 200): Pair<JsonArray, Map<String, PointDto>> {
-        val capped = elements.take(maxElements.coerceIn(1, 500))
+    fun buildCompactElementsJson(
+        elements: List<UiElementDto>,
+        maxElements: Int = 200,
+        compact: Boolean = true,
+        interactiveOnly: Boolean = false,
+    ): Pair<JsonArray, Map<String, PointDto>> {
+        val filtered = elements.filter { el ->
+            when {
+                interactiveOnly -> el.clickable || el.longClickable || el.editable || el.scrollable || el.checkable
+                !compact -> true
+                else -> el.clickable || el.longClickable || el.editable || el.scrollable || el.checkable ||
+                    el.focused || el.text.isNotBlank() || el.contentDesc.isNotBlank()
+            }
+        }
+        val capped = filtered.take(maxElements.coerceIn(1, 500))
         val refMap = HashMap<String, PointDto>(capped.size)
         val arr = buildJsonArray {
             capped.forEachIndexed { idx, el ->

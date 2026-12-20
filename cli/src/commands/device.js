@@ -45,6 +45,7 @@ export async function runLaunchCommand(args) {
     ...(values['action-id'] ? { actionId: values['action-id'] } : {}),
   };
 
+  let prevSnapshot = null;
   let prevHash = null;
   if (wantObserve) {
     const cachedRes = await sendIpcCommand({
@@ -53,7 +54,8 @@ export async function runLaunchCommand(args) {
       target: values.target,
       timeoutMs: 2000,
     }).catch(() => null);
-    prevHash = cachedRes?.ok ? (cachedRes.data?.snapshot?.hash || null) : null;
+    prevSnapshot = cachedRes?.ok ? (cachedRes.data?.snapshot || null) : null;
+    prevHash = prevSnapshot?.hash || null;
   }
 
   const res = await dispatchDeviceCommand({
@@ -68,6 +70,7 @@ export async function runLaunchCommand(args) {
     ? await smartSettleObserve({
       target: values.target,
       prevHash,
+      prevSnapshot,
       diff: Boolean(values['observe-diff']),
       maxWaitMs: speedToSettleMs(values.speed || 'normal', settleMs ?? (values.speed === 'fast' ? 600 : 1400)),
       timeoutMs,
@@ -113,6 +116,7 @@ export async function runOpenUrlCommand(args) {
     ...(values['action-id'] ? { actionId: values['action-id'] } : {}),
   };
 
+  let prevSnapshot = null;
   let prevHash = null;
   if (wantObserve) {
     const cachedRes = await sendIpcCommand({
@@ -121,7 +125,8 @@ export async function runOpenUrlCommand(args) {
       target: values.target,
       timeoutMs: 2000,
     }).catch(() => null);
-    prevHash = cachedRes?.ok ? (cachedRes.data?.snapshot?.hash || null) : null;
+    prevSnapshot = cachedRes?.ok ? (cachedRes.data?.snapshot || null) : null;
+    prevHash = prevSnapshot?.hash || null;
   }
 
   const res = await dispatchDeviceCommand({
@@ -136,6 +141,7 @@ export async function runOpenUrlCommand(args) {
     ? await smartSettleObserve({
       target: values.target,
       prevHash,
+      prevSnapshot,
       diff: Boolean(values['observe-diff']),
       maxWaitMs: speedToSettleMs(values.speed || 'normal', settleMs ?? (values.speed === 'fast' ? 600 : 1400)),
       timeoutMs,
