@@ -1554,6 +1554,161 @@
         }
         case 'ui_tree':
           return { ok: true, data: collectUiTree(params) };
+        case 'observe': {
+          const tree = collectUiTree({ includeAll: Boolean(params?.includeAll) });
+          const maxElems = Math.min(500, Math.max(1, params?.maxElements || 200));
+          const compact = params?.compact !== false;
+          const interactiveOnly = Boolean(params?.interactiveOnly);
+          const raw = Array.isArray(tree.elements) ? tree.elements : [];
+          const filtered = raw.filter((el) => {
+            if (interactiveOnly) return Boolean(el.clickable || el.editable || el.scrollable || el.checkable);
+            if (!compact) return true;
+            return Boolean(
+              el.clickable || el.editable || el.scrollable || el.checkable ||
+              (el.text && String(el.text).trim()) ||
+              (el.contentDesc && String(el.contentDesc).trim()),
+            );
+          }).slice(0, maxElems);
+          const elements = filtered.map((el, i) => ({ ref: `e${i + 1}`, ...el }));
+          globalThis.__omniPilotLastRefs = Object.fromEntries(elements.map((e) => [e.ref, e]));
+          return {
+            ok: true,
+            data: {
+              ...tree,
+              elementCount: elements.length,
+              totalCount: raw.length,
+              elements,
+              keepAwake: {
+                active: Boolean(globalThis.__omniPilotWakeLock),
+                supported: typeof navigator !== 'undefined' && Boolean(navigator.wakeLock),
+                reason: 'browser cannot control OS screen timeout',
+              },
+            },
+          };
+        }
+        case 'resolve_selector': {
+          const selector = params?.selector || {};
+          if (selector.ref && globalThis.__omniPilotLastRefs?.[selector.ref]) {
+            return { ok: true, data: { element: globalThis.__omniPilotLastRefs[selector.ref] } };
+          }
+          const tree = collectUiTree({ includeAll: true });
+          const raw = (tree.elements || []).map((el, i) => ({ ref: `e${i + 1}`, ...el }));
+          const norm = (s) => String(s || '').trim().toLowerCase();
+          const exact = [];
+          const partial = [];
+          for (const el of raw) {
+            let isExact = true;
+            let isContains = true;
+            if (selector.text !== undefined) {
+              const w = norm(selector.text);
+              const g = norm(el.text);
+              if (g !== w) isExact = false;
+              if (!g.includes(w)) isContains = false;
+            }
+            if (selector.contentDesc !== undefined) {
+              const w = norm(selector.contentDesc);
+              const g = norm(el.contentDesc);
+              if (g !== w) isExact = false;
+              if (!g.includes(w)) isContains = false;
+            }
+            if (selector.resourceId !== undefined) {
+              const w = norm(selector.resourceId);
+              const g = norm(el.resourceId);
+              if (g !== w) isExact = false;
+              if (!g.includes(w)) isContains = false;
+            }
+            if (selector.className !== undefined) {
+              const w = norm(selector.className);
+              const g = norm(el.className);
+              if (g !== w) isExact = false;
+              if (!g.includes(w)) isContains = false;
+            }
+            if (isExact && !selector.contains) exact.push(el);
+            else if (isContains) partial.push(el);
+          }
+          const matches = selector.contains ? partial : (exact.length > 0 ? exact : partial);
+          if (matches.length === 0) {
+            return makeError('ERR_TARGET_NOT_FOUND', `No DOM element matched selector ${JSON.stringify(selector)}.`);
+          }
+          if (selector.nth !== undefined) {
+            if (selector.nth >= matches.length) {
+              return makeError('ERR_TARGET_NOT_FOUND', `Selector nth=${selector.nth} out of range (${matches.length} matches).`);
+            }
+            return { ok: true, data: { element: matches[selector.nth] } };
+          }
+          if (matches.length > 1) {
+            return {
+              ok: false,
+              error: {
+                code: 'ERR_AMBIGUOUS_TARGET',
+                message: `Selector matched ${matches.length} DOM elements. Pass nth or ref.`,
+                details: { candidates: matches.slice(0, 12).map((m) => ({ ref: m.ref, text: m.text, contentDesc: m.contentDesc, resourceId: m.resourceId, center: m.center })) },
+              },
+            };
+          }
+          return { ok: true, data: { element: matches[0] } };
+        }
+        case 'wait_for': {
+          const conds = params || {};
+          const timeoutMs = Math.min(300_000, Math.max(100, conds.timeoutMs || 15_000));
+          const start = Date.now();
+          const check = () => {
+            const tree = collectUiTree({ includeAll: false });
+            const elems = Array.isArray(tree.elements) ? tree.elements : [];
+            const texts = elems.map((e) => String(e.text || '').trim());
+            const descs = elems.map((e) => String(e.contentDesc || '').trim());
+            const ids = elems.map((e) => String(e.resourceId || '').trim());
+            const classes = elems.map((e) => String(e.className || '').trim());
+            const origin = String(window.location.origin || '').toLowerCase();
+            if (conds.packageName && !origin.includes(String(conds.packageName).toLowerCase())) return { ok: false, tree };
+            if (conds.text && !texts.some((t) => t === conds.text)) return { ok: false, tree };
+            if (conds.textContains && !texts.some((t) => t.toLowerCase().includes(conds.textContains.toLowerCase()))) return { ok: false, tree };
+            if (conds.textGone && texts.some((t) => t.toLowerCase().includes(conds.textGone.toLowerCase()))) return { ok: false, tree };
+            if (conds.contentDesc && !descs.some((d) => d === conds.contentDesc)) return { ok: false, tree };
+            if (conds.contentDescContains && !descs.some((d) => d.toLowerCase().includes(conds.contentDescContains.toLowerCase()))) return { ok: false, tree };
+            if (conds.contentDescGone && descs.some((d) => d.toLowerCase().includes(conds.contentDescGone.toLowerCase()))) return { ok: false, tree };
+            if (conds.resourceId && !ids.some((id) => id.toLowerCase() === conds.resourceId.toLowerCase())) return { ok: false, tree };
+            if (conds.className && !classes.some((c) => c.toLowerCase().includes(conds.className.toLowerCase()))) return { ok: false, tree };
+            return { ok: true, tree };
+          };
+          const initial = check();
+          if (initial.ok) {
+            return { ok: true, data: { found: true, elapsedMs: Date.now() - start, lastSeen: initial.tree } };
+          }
+          const foundRes = await new Promise((resolve) => {
+            let done = false;
+            let observer = null;
+            let timer = null;
+            let debounce = null;
+            const finish = (found, tree) => {
+              if (done) return;
+              done = true;
+              if (observer) observer.disconnect();
+              if (timer) clearTimeout(timer);
+              if (debounce) clearTimeout(debounce);
+              resolve({ found, elapsedMs: Date.now() - start, lastSeen: tree });
+            };
+            const evaluate = () => {
+              const r = check();
+              if (r.ok) finish(true, r.tree);
+            };
+            if (typeof MutationObserver === 'function' && document.documentElement) {
+              observer = new MutationObserver(() => {
+                if (debounce) return;
+                debounce = setTimeout(() => {
+                  debounce = null;
+                  evaluate();
+                }, 40);
+              });
+              observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });
+            }
+            timer = setTimeout(() => {
+              const last = check();
+              finish(last.ok, last.tree);
+            }, timeoutMs);
+          });
+          return { ok: true, data: foundRes };
+        }
         case 'tap':
         case 'long_press':
         case 'click':

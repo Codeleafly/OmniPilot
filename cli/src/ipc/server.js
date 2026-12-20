@@ -255,6 +255,32 @@ export class IpcServer {
             return;
           }
 
+          if (req.action === 'daemon.action_status') {
+            const actionId = req.params?.actionId || req.actionId || null;
+            writeJsonLine(socket, {
+              id,
+              ok: true,
+              data: this.wsServer.getActionStatus(actionId),
+            });
+            return;
+          }
+
+          if (req.action === 'daemon.observe_cache') {
+            const mode = req.params?.action || 'get';
+            if (mode === 'clear') {
+              this.wsServer.clearObserveCache(req.target || null);
+              writeJsonLine(socket, { id, ok: true, data: { cleared: true } });
+            } else if (mode === 'record' && req.params?.snapshot) {
+              const dev = this.wsServer.getConnectedDevice(req.target || null);
+              if (dev) this.wsServer.recordObservation(dev.deviceId, req.params.snapshot);
+              writeJsonLine(socket, { id, ok: true, data: { recorded: Boolean(dev) } });
+            } else {
+              const snap = this.wsServer.getLatestObservation(req.target || null);
+              writeJsonLine(socket, { id, ok: true, data: { snapshot: snap } });
+            }
+            return;
+          }
+
           if (req.action === 'daemon.stop') {
             writeJsonLine(socket, {
               id,
@@ -268,6 +294,7 @@ export class IpcServer {
           const binaryPayload = typeof req.binaryBase64 === 'string' ? Buffer.from(req.binaryBase64, 'base64') : null;
           const result = await this.wsServer.sendCommand(req.action, req.params ?? {}, {
             target: req.target || null,
+            actionId: req.actionId || req.params?.actionId || null,
             timeoutMs: req.timeoutMs,
             binaryPayload,
             binaryKind: req.binaryKind,

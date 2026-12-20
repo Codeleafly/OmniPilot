@@ -156,16 +156,19 @@ export async function dispatchDeviceCommand({
   action,
   params = {},
   target = undefined,
+  actionId = undefined,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   binaryBuffer = null,
   binaryKind,
   binaryMime,
 }) {
   validateCommandParams(action, params);
+  const effActionId = actionId || params.actionId || undefined;
   const res = await sendIpcCommand({
     action,
     params,
     target,
+    actionId: effActionId,
     timeoutMs,
     binaryBuffer,
     binaryKind,
@@ -173,6 +176,19 @@ export async function dispatchDeviceCommand({
   });
   if (!res.ok) {
     const err = res.error || { code: ERROR_CODES.ERR_INTERNAL, message: 'Unknown command error.' };
+    if (err.code === ERROR_CODES.ERR_TIMEOUT && effActionId) {
+      const statusRes = await sendIpcCommand({
+        action: 'daemon.action_status',
+        params: { actionId: effActionId },
+        timeoutMs: 3000,
+      }).catch(() => null);
+      const status = statusRes?.ok ? (statusRes.data?.status || 'unknown') : 'unknown';
+      throw new ProtocolError(
+        err.code,
+        `${err.message} (actionId=${effActionId}, status=${status}; do NOT blind-retry)`,
+        { ...(err.details || {}), actionId: effActionId, actionStatus: status },
+      );
+    }
     throw new ProtocolError(err.code || ERROR_CODES.ERR_INTERNAL, err.message || 'Command failed.', err.details);
   }
   return res;

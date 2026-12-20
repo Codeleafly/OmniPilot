@@ -15,6 +15,8 @@ import {
   signAuthChallenge,
   splitBinaryChunks,
   validateNavigableUrl,
+  validateSelector,
+  validateWaitForParams,
 } from './protocol.js';
 
 const KEEPALIVE_ALARM = 'omnipilot-keepalive';
@@ -55,7 +57,41 @@ const CAPABILITIES = [
   'windows',
   'clipboard',
   'browser',
+  'observe',
+  'wait_for',
+  'workflow',
+  'action_status',
+  'screen_keep_awake',
 ];
+
+const ACTION_CACHE_MAX = 128;
+const ACTION_CACHE_TTL_MS = 5 * 60 * 1000;
+const actionIdCache = new Map();
+
+function getCachedAction(actionId) {
+  if (!actionId) return null;
+  const now = Date.now();
+  for (const [k, v] of actionIdCache.entries()) {
+    if (now - v.storedAt > ACTION_CACHE_TTL_MS) actionIdCache.delete(k);
+  }
+  return actionIdCache.get(actionId) || null;
+}
+
+function setCachedAction(actionId, status, result, error = null) {
+  if (!actionId) return;
+  const now = Date.now();
+  actionIdCache.set(actionId, {
+    actionId,
+    status,
+    result,
+    error,
+    timestamp: new Date(now).toISOString(),
+    storedAt: now,
+  });
+  while (actionIdCache.size > ACTION_CACHE_MAX) {
+    actionIdCache.delete(actionIdCache.keys().next().value);
+  }
+}
 
 const runtime = {
   initialized: false,
@@ -1397,13 +1433,106 @@ async function handleDeviceInfoCommand() {
 }
 
 async function executeCommand(id, command, params = {}) {
-  if (runtime.paused && command !== 'device_info') {
+  if (runtime.paused && command !== 'device_info' && command !== 'action_status') {
     throw makeErr(ERROR_CODES.ERR_PAUSED_BY_USER, 'Remote control is paused in OmniPilot Browser Bridge.');
+  }
+
+  const actionId = params?.actionId;
+  if (actionId && command !== 'action_status') {
+    const cached = getCachedAction(actionId);
+    if (cached) {
+      if (cached.status === 'executed') return { ...(cached.result || {}), deduplicated: true, actionId };
+      throw makeErr(cached.error?.code || ERROR_CODES.ERR_INTERNAL, cached.error?.message || 'Cached action failed.');
+    }
   }
 
   switch (command) {
     case 'device_info':
-      return handleDeviceInfoCommand();
+      return {
+        ...(await handleDeviceInfoCommand()),
+        screenOn: true,
+        keyguardLocked: false,
+        keepAwake: {
+          active: false,
+          supported: false,
+          reason: 'browser cannot control OS screen timeout',
+        },
+      };
+    case 'action_status': {
+      const aid = params?.actionId;
+      if (!aid) throw makeErr(ERROR_CODES.ERR_INVALID_PAYLOAD, 'action_status requires actionId.');
+      const entry = getCachedAction(aid);
+      return entry
+        ? { actionId: entry.actionId, status: entry.status, result: entry.result, error: entry.error, timestamp: entry.timestamp }
+        : { actionId: aid, status: 'unknown' };
+    }
+    case 'screen_keep_awake':
+      return {
+        active: false,
+        supported: false,
+        reason: 'browser cannot control OS screen timeout',
+      };
+    case 'observe': {
+      const tab = await resolveTargetTab();
+      assertTabAutomatable(tab);
+      const obs = await sendTabCommand(tab.id, 'observe', params);
+      if (params.screenshot === 'thumb' || params.screenshot === 'full') {
+        const shot = await handleScreenshotCommand(id, {
+          includeUi: false,
+          ...(params.screenshot === 'thumb' ? { maxWidth: 360, format: 'jpeg', quality: 72 } : {}),
+        }).catch(() => null);
+        if (shot?.hasBinary) {
+          return { ...obs, hasBinary: true, totalChunks: shot.totalChunks, sha256: shot.sha256, captureTransform: shot.captureTransform };
+        }
+      }
+      return obs;
+    }
+    case 'wait_for': {
+      validateWaitForParams(params);
+      const tab = await resolveTargetTab();
+      assertTabAutomatable(tab);
+      return sendTabCommand(tab.id, 'wait_for', params);
+    }
+    case 'workflow': {
+      const steps = Array.isArray(params.steps) ? params.steps : [];
+      if (steps.length === 0) throw makeErr(ERROR_CODES.ERR_INVALID_PAYLOAD, 'workflow requires non-empty steps.');
+      const stopOnError = params.stopOnError !== false;
+      const results = [];
+      let stoppedAt = null;
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        const t0 = Date.now();
+        try {
+          let data;
+          if (step.type === 'wait_ms') {
+            await new Promise((r) => setTimeout(r, Math.max(0, step.durationMs || 0)));
+            data = { waitedMs: step.durationMs || 0 };
+          } else if (step.type === 'tap_selector') {
+            data = await executeCommand(id, 'tap', step);
+          } else if (step.type === 'type_selector') {
+            data = await executeCommand(id, 'type', step);
+          } else if (step.type === 'hotkey') {
+            data = await executeCommand(id, 'key', step);
+          } else if (step.type === 'capture_series') {
+            data = await executeCommand(id, 'screenshot', step);
+          } else {
+            data = await executeCommand(id, step.type, step);
+          }
+          results.push({ index: i, type: step.type, status: 'ok', ms: Date.now() - t0, actionId: step.actionId, data });
+        } catch (err) {
+          results.push({ index: i, type: step.type, status: 'error', ms: Date.now() - t0, actionId: step.actionId, error: { code: err?.code || ERROR_CODES.ERR_INTERNAL, message: err?.message || String(err) } });
+          if (stopOnError) {
+            stoppedAt = i;
+            break;
+          }
+        }
+      }
+      const out = { completed: stoppedAt === null, stoppedAt, stepCount: results.length, steps: results };
+      if (params.finalObserve !== false && stoppedAt === null) {
+        out.finalObserve = await executeCommand(id, 'observe', { compact: true }).catch(() => null);
+      }
+      return out;
+    }
     case 'screenshot':
       return handleScreenshotCommand(id, params);
     case 'ui_tree': {
@@ -1415,6 +1544,34 @@ async function executeCommand(id, command, params = {}) {
     }
     case 'tap':
     case 'click':
+    case 'type': {
+      const tab = await resolveTargetTab();
+      assertTabAutomatable(tab);
+      let dispatchParams = params;
+      if (params.selector) {
+        validateSelector(params.selector);
+        const resolved = await sendTabCommand(tab.id, 'resolve_selector', { selector: params.selector });
+        const el = resolved?.element;
+        if (!el?.center) {
+          throw makeErr(ERROR_CODES.ERR_TARGET_NOT_FOUND, 'Matched DOM element has no center coordinates.');
+        }
+        if (command === 'type') {
+          await sendTabCommand(tab.id, 'tap', { x: el.center.x, y: el.center.y, durationMs: 50 });
+          dispatchParams = { ...params };
+          delete dispatchParams.selector;
+        } else {
+          dispatchParams = { ...params, x: el.center.x, y: el.center.y };
+          delete dispatchParams.selector;
+        }
+      }
+      const out = await sendTabCommand(tab.id, command, dispatchParams);
+      if (params.returnObserve) {
+        const obs = await sendTabCommand(tab.id, 'observe', { compact: true }).catch(() => null);
+        if (obs) out.observation = obs;
+      }
+      if (actionId) setCachedAction(actionId, 'executed', out);
+      return out;
+    }
     case 'move':
     case 'scroll':
     case 'swipe':
@@ -1423,8 +1580,7 @@ async function executeCommand(id, command, params = {}) {
     case 'multi_tap':
     case 'joystick':
     case 'two_finger_swipe':
-    case 'rotate':
-    case 'type': {
+    case 'rotate': {
       const tab = await resolveTargetTab();
       assertTabAutomatable(tab);
       return sendTabCommand(tab.id, command, params);

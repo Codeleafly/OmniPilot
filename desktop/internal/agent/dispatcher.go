@@ -117,6 +117,8 @@ func mapErrorCode(err error) string {
 		return protocol.ErrInvalidPayload
 	case errors.Is(err, protocol.CauseTargetNotFound):
 		return protocol.ErrTargetNotFound
+	case errors.Is(err, errAmbiguousTarget):
+		return protocol.ErrAmbiguousTarget
 	case errors.Is(err, protocol.CauseAudioBlocked):
 		return protocol.ErrAudioBlockedByApp
 	case errors.Is(err, protocol.CauseUnsupported), errors.Is(err, ErrUnsupported):
@@ -143,19 +145,51 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 			caps = []string{}
 		}
 		return map[string]any{
-			"deviceName":    d.DeviceName,
-			"platform":      d.Driver.Platform(),
-			"osVersion":     d.Driver.OsVersion(),
-			"arch":          runtime.GOARCH,
-			"appVersion":    protocol.AppVersion,
-			"capabilities":  caps,
-			"activeWindow":  d.Driver.ActiveWindowTitle(),
-			"paused":        d.Gate.IsPaused(),
-			"screen":        screen,
-			"permissions":   d.Driver.Permissions(d.Gate.AllowShell()),
-			"filesRoot":     d.Files.Root(),
-			"batteryLevel":  -1,
+			"deviceName":     d.DeviceName,
+			"platform":       d.Driver.Platform(),
+			"osVersion":      d.Driver.OsVersion(),
+			"arch":           runtime.GOARCH,
+			"appVersion":     protocol.AppVersion,
+			"capabilities":   caps,
+			"activeWindow":   d.Driver.ActiveWindowTitle(),
+			"paused":         d.Gate.IsPaused(),
+			"screen":         screen,
+			"screenOn":       true,
+			"keyguardLocked": false,
+			"keepAwake":      d.state().keepAwakeStatus(),
+			"permissions":    d.Driver.Permissions(d.Gate.AllowShell()),
+			"filesRoot":      d.Files.Root(),
+			"batteryLevel":   -1,
 		}, nil
+
+	case "observe":
+		return d.executeObserve(ctx, sender, id, rawParams)
+
+	case "wait_for":
+		return d.executeWaitFor(ctx, rawParams)
+
+	case "workflow":
+		return d.executeWorkflow(ctx, sender, id, rawParams)
+
+	case "action_status":
+		p, err := protocol.ParseActionStatus(rawParams)
+		if err != nil {
+			return nil, err
+		}
+		entry, ok := d.state().getAction(p.ActionID)
+		if !ok {
+			return map[string]any{"actionId": p.ActionID, "status": "unknown"}, nil
+		}
+		return map[string]any{
+			"actionId":  entry.ActionID,
+			"status":    entry.Status,
+			"result":    entry.Result,
+			"error":     entry.Error,
+			"timestamp": entry.Timestamp,
+		}, nil
+
+	case "screen_keep_awake":
+		return d.handleKeepAwake(rawParams)
 
 	case "ui_tree":
 		p, err := protocol.ParseUiTree(rawParams)
@@ -183,54 +217,90 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		}, nil
 
 	case "screenshot":
-		p, err := protocol.ParseScreenshot(rawParams)
-		if err != nil {
-			return nil, err
-		}
-		capRes, err := d.Driver.CaptureScreenshotPNG(ctx, p.Method)
-		if err != nil {
-			return nil, err
-		}
-		elems := []protocol.UiElementDto{}
-		activeWin := capRes.ActiveWindow
-		if p.IncludeUi {
-			if tree, aw, derr := d.Driver.DumpUITree(ctx, d.Gate.IncludeAllNodes()); derr == nil {
-				if tree != nil {
-					elems = tree
-				}
-				if aw != "" {
-					activeWin = aw
-				}
-			}
-		}
-		sha := auth.Sha256Hex(capRes.PngBytes)
-		totalChunks, err := sender.SendBinaryPayload(id, "screenshot", "image/png", capRes.PngBytes, sha)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"timestamp":     time.Now().UTC().Format(time.RFC3339Nano),
-			"screen":        capRes.Screen,
-			"activeWindow":  activeWin,
-			"captureMethod": capRes.Method,
-			"elementCount":  len(elems),
-			"elements":      elems,
-			"hasBinary":     true,
-			"totalChunks":   totalChunks,
-			"sha256":        sha,
-		}, nil
+		return d.executeScreenshotEnhanced(ctx, sender, id, rawParams)
 
 	case "tap", "long_press":
-		p, err := protocol.ParseTap(rawParams, command == "long_press")
-		if err != nil {
-			return nil, err
+		env := protocol.ExtractSelectorEnvelope(rawParams)
+		if env.ActionID != "" {
+			if cached, ok := d.state().getAction(env.ActionID); ok {
+				return cached.Result, nil
+			}
 		}
-		if err := d.Driver.Tap(ctx, p); err != nil {
-			return nil, err
+		var pt protocol.PointDto
+		var matchedLabel string
+		dur := 50
+		if command == "long_press" {
+			dur = 600
 		}
-		return map[string]any{"dispatched": true, "x": p.X, "y": p.Y}, nil
+		if env.Selector != nil {
+			var err error
+			pt, matchedLabel, err = d.resolveSelectorPoint(ctx, env.Selector)
+			if err != nil {
+				return nil, err
+			}
+			var rawDur struct {
+				DurationMs int `json:"durationMs"`
+			}
+			_ = json.Unmarshal(rawParams, &rawDur)
+			if rawDur.DurationMs > 0 {
+				dur = rawDur.DurationMs
+			}
+			if err := d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: dur}); err != nil {
+				return nil, err
+			}
+		} else {
+			p, err := protocol.ParseTap(rawParams, command == "long_press")
+			if err != nil {
+				return nil, err
+			}
+			pt = protocol.PointDto{X: p.X, Y: p.Y}
+			if err := d.Driver.Tap(ctx, p); err != nil {
+				return nil, err
+			}
+		}
+		res := map[string]any{"dispatched": true, "x": pt.X, "y": pt.Y}
+		if matchedLabel != "" {
+			res["matched"] = matchedLabel
+		}
+		if env.ActionID != "" {
+			d.state().setAction(env.ActionID, "executed", res, nil)
+		}
+		return res, nil
 
 	case "click":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
+		if env.ActionID != "" {
+			if cached, ok := d.state().getAction(env.ActionID); ok {
+				return cached.Result, nil
+			}
+		}
+		if env.Selector != nil {
+			pt, _, err := d.resolveSelectorPoint(ctx, env.Selector)
+			if err != nil {
+				return nil, err
+			}
+			var cp protocol.ClickParams
+			_ = json.Unmarshal(rawParams, &cp)
+			cp.X = pt.X
+			cp.Y = pt.Y
+			if cp.Button == "" {
+				cp.Button = "left"
+			}
+			if cp.Clicks <= 0 {
+				cp.Clicks = 1
+			}
+			if cp.DurationMs <= 0 {
+				cp.DurationMs = 50
+			}
+			if err := d.Driver.Click(ctx, cp); err != nil {
+				return nil, err
+			}
+			res := map[string]any{"dispatched": true, "x": pt.X, "y": pt.Y}
+			if env.ActionID != "" {
+				d.state().setAction(env.ActionID, "executed", res, nil)
+			}
+			return res, nil
+		}
 		p, err := protocol.ParseClick(rawParams)
 		if err != nil {
 			return nil, err
@@ -334,14 +404,39 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 		return d.executeCombo(ctx, rawParams)
 
 	case "type":
+		env := protocol.ExtractSelectorEnvelope(rawParams)
+		if env.ActionID != "" {
+			if cached, ok := d.state().getAction(env.ActionID); ok {
+				return cached.Result, nil
+			}
+		}
 		p, err := protocol.ParseType(rawParams)
 		if err != nil {
 			return nil, err
 		}
+		if env.Selector != nil {
+			pt, _, rerr := d.resolveSelectorPoint(ctx, env.Selector)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if err := d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: 50}); err != nil {
+				return nil, err
+			}
+			d.Gate.AwaitDelayUnlessPaused(ctx, 80*time.Millisecond)
+		}
 		if err := d.Driver.TypeText(ctx, p); err != nil {
 			return nil, err
 		}
-		return map[string]any{"typed": true, "length": len(p.Text), "mode": p.Mode}, nil
+		res := map[string]any{"typed": true, "length": len(p.Text), "mode": p.Mode}
+		if env.ReturnObserve {
+			if obs, oerr := d.executeObserve(ctx, sender, id, json.RawMessage(`{"compact":true}`)); oerr == nil {
+				res["observation"] = obs
+			}
+		}
+		if env.ActionID != "" {
+			d.state().setAction(env.ActionID, "executed", res, nil)
+		}
+		return res, nil
 
 	case "key":
 		p, err := protocol.ParseKey(rawParams)

@@ -32,26 +32,44 @@ omnic devices --json
   ```
 - When **more than one** target is connected, always pass `--target <deviceId|platform|name>` (for example `--target android`, `--target windows`, `--target macos`, `--target linux`, `--target browser`), otherwise commands fail with `ERR_AMBIGUOUS_TARGET`.
 
-## 2. Core Perceive -> Verify -> Act Loop
+## 2. Fast Perceive -> Act -> Verify Loop (Skydive-Inspired)
 
-Never guess screen coordinates blindly. Always capture state before clicking or tapping:
+Default to compact text observation and single-call action+observe loops so tasks finish in seconds with minimal round-trips:
 
-1. **Perceive (Screenshot + UI Coordinate Map):**
+| Situation | Best Tool |
+|---|---|
+| UI tree has labelled buttons/fields (settings, chats, forms, web apps) | `omnic observe --compact --format text` (or `--diff`) |
+| Perform action AND immediately read updated screen | `omnic tap --text "Send" --speed fast --observe` |
+| Multi-step flow (launch -> type -> tap -> wait) | `omnic workflow --steps-file ./steps.json --speed fast --json` |
+| Wait for text/element/app transition | `omnic wait-for --text-contains "Done" --timeout-ms 30000` (zero screenshots!) |
+| Screen changed continuously (watch mode) | `omnic observe --watch --interval-ms 250 --format text` |
+| UI tree empty / Canvas / WebGL / Game / Animation / Final visual proof | `omnic screenshot --max-width 540 --format jpeg` or `--frames 6 --interval-ms 200 --contact-sheet` (or plain `omnic screenshot` for full PNG + paired JSON) |
+
+1. **Fast Observe (Default, Zero PNG Overhead):**
+   ```bash
+   omnic observe --compact --format text --target android
+   omnic observe --compact --diff --format text --target android
+   ```
+   Returns short stable refs (`[e1]`, `[e4]`, ...), labels, coordinates, `screenOn`, `keyguardLocked`, and `keepAwake`.
+2. **Semantic Act + Instant Settle Observe:**
+   ```bash
+   omnic tap --text "Send" --speed fast --observe-diff --target android --json
+   omnic type --into-desc "Message" --text "hello" --submit --observe --target android --json
+   ```
+   - Never guess coordinates when a selector (`--text`, `--content-desc`, `--resource-id`, `--ref`) works.
+   - If multiple elements match without `--nth`, OmniPilot returns `ERR_AMBIGUOUS_TARGET` with candidates instead of tapping blindly.
+   - On timeout when an `--action-id` was supplied, run `omnic action-status --action-id <id> --json` FIRST. **Never blind-retry `unknown` mutating actions!**
+3. **Full Screenshot (Human Review & Visual/Game Tasks):**
    ```bash
    omnic screenshot --target android --out-dir ./screenshots_omniC --json
+   omnic screenshot --max-width 540 --format jpeg --crop 0,200,1080,1400 --target android --json
+   omnic screenshot --frames 6 --interval-ms 200 --contact-sheet --target android --json
    ```
-   - Saves a PNG (`screenshot_path`) and paired UI map JSON (`ui_json_path`) in `./screenshots_omniC/`.
-   - Read the JSON file (`elements[].text`, `contentDesc`, `resourceId`, `clickable`, `editable`, `bounds`, `center.x`, `center.y`) AND visually inspect the PNG if needed.
-   - For fast text-only tree refresh without saving an image:
-     ```bash
-     omnic ui-tree --target android --stdout
-     ```
-2. **Act using exact coordinates from `elements[].center`:**
+4. **Screen Keep-Awake (Reversible Lease):**
+   Connected sessions hold a temporary wake-lock lease (never modifies system `SCREEN_OFF_TIMEOUT`, never bypasses a secure lockscreen):
    ```bash
-   omnic tap --x 540 --y 1180 --human --target android --json
-   omnic click --x 540 --y 1180 --button left --human --target browser --json
+   omnic screen-keep-awake status --target android --json
    ```
-3. **Verify:** Take another `screenshot` or `ui-tree` after navigation, form submission, or state changes.
 
 ## 3. Android Native OS Control
 

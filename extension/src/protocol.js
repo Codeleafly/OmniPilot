@@ -574,3 +574,126 @@ export function detectBrowserInfo(userAgent = '') {
     deviceName: `${browserName} (${osName})`,
   };
 }
+
+export function validateSelector(selector) {
+  if (!isPlainObject(selector)) {
+    throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'selector must be an object.');
+  }
+  const fields = ['text', 'contentDesc', 'resourceId', 'className', 'ref'];
+  let count = 0;
+  for (const f of fields) {
+    if (selector[f] !== undefined) {
+      if (typeof selector[f] !== 'string' || selector[f].trim().length === 0) {
+        throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `selector.${f} must be a non-empty string.`);
+      }
+      count += 1;
+    }
+  }
+  if (count === 0) {
+    throw new ExtensionProtocolError(
+      ERROR_CODES.ERR_INVALID_PAYLOAD,
+      'selector requires at least one of: text, contentDesc, resourceId, className, ref.',
+    );
+  }
+  if (selector.nth !== undefined && (!Number.isInteger(selector.nth) || selector.nth < 0 || selector.nth > 1000)) {
+    throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'selector.nth must be an integer in [0, 1000].');
+  }
+  return selector;
+}
+
+export function validateWaitForParams(params) {
+  if (!isPlainObject(params)) {
+    throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'wait_for params must be an object.');
+  }
+  const fields = [
+    'text', 'textContains', 'textGone',
+    'contentDesc', 'contentDescContains', 'contentDescGone',
+    'resourceId', 'packageName', 'className',
+  ];
+  let count = 0;
+  for (const f of fields) {
+    if (params[f] !== undefined) {
+      if (typeof params[f] !== 'string' || params[f].trim().length === 0) {
+        throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `wait_for.${f} must be a non-empty string.`);
+      }
+      count += 1;
+    }
+  }
+  if (count === 0) {
+    throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'wait_for requires at least one condition.');
+  }
+  if (params.timeoutMs !== undefined && (!Number.isInteger(params.timeoutMs) || params.timeoutMs < 100 || params.timeoutMs > 300_000)) {
+    throw new ExtensionProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'wait_for.timeoutMs must be in [100, 300000].');
+  }
+  return params;
+}
+
+export function compactDomElements(elements = [], { compact = true, interactiveOnly = false, maxElements = 200 } = {}) {
+  const safe = Array.isArray(elements) ? elements : [];
+  const filtered = safe.filter((el) => {
+    if (!el || typeof el !== 'object') return false;
+    if (interactiveOnly) {
+      return Boolean(el.clickable || el.editable || el.scrollable || el.checkable);
+    }
+    if (!compact) return true;
+    return Boolean(
+      el.clickable || el.editable || el.scrollable || el.checkable ||
+      (el.text && String(el.text).trim()) ||
+      (el.contentDesc && String(el.contentDesc).trim()),
+    );
+  });
+  const capped = filtered.slice(0, Math.max(1, maxElements));
+  const out = [];
+  const refMap = {};
+  for (let i = 0; i < capped.length; i++) {
+    const el = capped[i];
+    const ref = `e${i + 1}`;
+    const item = { ref, ...el };
+    out.push(item);
+    refMap[ref] = item;
+  }
+  return { elements: out, refMap, totalCount: safe.length, truncated: filtered.length > capped.length };
+}
+
+export function matchSelectorOnElements(elements = [], selector = {}) {
+  if (!Array.isArray(elements) || !selector) return [];
+  const norm = (s) => String(s || '').trim().toLowerCase();
+  if (selector.ref) {
+    return elements.filter((el) => el?.ref === selector.ref);
+  }
+  const exact = [];
+  const partial = [];
+  for (const el of elements) {
+    if (!el || typeof el !== 'object') continue;
+    let isExact = true;
+    let isContains = true;
+    if (selector.text !== undefined) {
+      const w = norm(selector.text);
+      const g = norm(el.text);
+      if (g !== w) isExact = false;
+      if (!g.includes(w)) isContains = false;
+    }
+    if (selector.contentDesc !== undefined) {
+      const w = norm(selector.contentDesc);
+      const g = norm(el.contentDesc);
+      if (g !== w) isExact = false;
+      if (!g.includes(w)) isContains = false;
+    }
+    if (selector.resourceId !== undefined) {
+      const w = norm(selector.resourceId);
+      const g = norm(el.resourceId);
+      if (g !== w) isExact = false;
+      if (!g.includes(w)) isContains = false;
+    }
+    if (selector.className !== undefined) {
+      const w = norm(selector.className);
+      const g = norm(el.className);
+      if (g !== w) isExact = false;
+      if (!g.includes(w)) isContains = false;
+    }
+    if (isExact && !selector.contains) exact.push(el);
+    else if (isContains) partial.push(el);
+  }
+  if (selector.contains) return partial;
+  return exact.length > 0 ? exact : partial;
+}
