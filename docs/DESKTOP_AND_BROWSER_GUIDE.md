@@ -33,6 +33,8 @@ omnipilot-agent --url "<ws_or_wss_url>" [options]
 
 ### OS Capabilities & Prerequisites
 
+- **Desktop Superfast Loop (`internal/agent/superfast.go`):** Supports `observe` (with `compact`, `interactiveOnly`, `diff`, `screenshot: "thumb"|"full"`), semantic selectors (`text`, `contentDesc`, `resourceId`, `className`, `ref`, `nth`), `wait_for`, `workflow` (up to `50` steps, pause-aware, `actionId` replay), `action_status` (bounded LRU+TTL cache storing successes and failures), `screen_keep_awake` (software lease), `returnObserve` on input/launch/open_url commands, and stdlib `screenshot` transforms (`--max-width`, `--quality`, `--format jpeg`, `--crop`, `--frames` series fallback).
+
 #### Windows (`CGO_ENABLED=0`)
 - Works out of the box using built-in Win32 & COM DLLs (Per-Monitor DPI v2 aware):
   - **Screenshots:** GDI `BitBlt` -> PNG (`captureMethod: "desktop"`).
@@ -81,7 +83,7 @@ Zero-dependency Manifest V3 extension (`platform: "browser"`, `v1.0.0`) supporti
 
 ### Screenshots, DOM Tree, Shortcuts & Explicit Limits
 - **HiDPI-Normalized Screenshots (`captureMethod: "browser"`):** Accepts `--method auto` or `browser` only (rejects `desktop`, `accessibility`, `projection`, and `webview` with `ERR_INVALID_PAYLOAD`). Captures the visible tab via `chrome.tabs.captureVisibleTab` and scales via `OffscreenCanvas` back to CSS viewport dimensions (`window.innerWidth x window.innerHeight`) when `devicePixelRatio != 1`, aligning PNG pixels 1:1 with DOM `getBoundingClientRect()`.
-- **Open Shadow DOM:** `content.js` inspects top-level DOM elements and open `shadowRoot` trees (`all_frames: false`, so cross-origin iframes are excluded).
+- **Open Shadow DOM & Fast Loop (`observe`, `wait_for`, `workflow`, `action_status`):** `content.js` inspects top-level DOM elements and open `shadowRoot` trees (`all_frames: false`, so cross-origin iframes are excluded), powers event-driven `MutationObserver` `wait_for` (aborts immediately on Pause), resolves semantic selectors & cached refs (`ERR_AMBIGUOUS_TARGET` with `details.candidates`, `ERR_TARGET_NOT_FOUND` on stale refs), and supports `observe` diffs plus `OffscreenCanvas` screenshot `maxWidth`/`crop`/`format: "jpeg"` transforms. `screen_keep_awake` reports `supported: false` (browsers cannot control OS screen timeout).
 - **Native Tab Shortcuts (`key` / `hotkey`):** `CTRL/META+W/T/R`, `CTRL/META+SHIFT+R`, `F5`, `ALT+LEFT/RIGHT`, `BACK`, `CTRL+TAB`, `CTRL+SHIFT+TAB`, and `CTRL/META+1..9` execute natively via `chrome.tabs` / `chrome.windows`. Page-level DOM events dispatched by `content.js` are synthetic (`isTrusted: false`).
 - **Boundaries (`ERR_UNSUPPORTED` / `ERR_USER_DENIED`):**
   - Privileged pages (`chrome://`, `chrome-extension://`, `edge://`, `brave://`, `opera://`, `vivaldi://`, `about:`, `devtools://`, `view-source:`, Chrome Web Store, Edge Add-ons) return `ERR_UNSUPPORTED`.

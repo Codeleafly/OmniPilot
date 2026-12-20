@@ -5,23 +5,23 @@
 Repository: [https://github.com/Codeleafly/OmniPilot](https://github.com/Codeleafly/OmniPilot)
 
 OmniPilot separates **eyes and hands** from agent reasoning across five target platforms (`android`, `windows`, `linux`, `macos`, `browser`):
-- **`cli/` (`omnipilot` / `omnic`)**: Pure Node.js ESM CLI (`v1.0.0`) with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), and 34 one-shot flag commands.
+- **`cli/` (`omnipilot` / `omnic` & `omnipilot-mcp`)**: Pure Node.js ESM CLI with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), **39** one-shot flag commands over **34** wire `DEVICE_COMMANDS`, parameterized macros, `cli/scripts/benchmark.mjs`, and a zero-dependency stdio MCP server (`omnipilot-mcp`, **18** annotated tools, protocol `2025-11-25`).
 - **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.0`) for Chrome, Edge, Brave, Opera, and Vivaldi providing DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
 - **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.0`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
 - **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose Material 3 companion app (`v1.0.0`) for **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService` for hardware-equivalent `CTRL+W` / `ALT+TAB` / `F1..F24` combos; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
-- **`.agents/skills/omnipilot/` (`agentskills.io` Agent Skill)**: Portable, Markdown-only skill package ([`SKILL.md`](.agents/skills/omnipilot/SKILL.md) + `references/`) teaching Antigravity, Claude Code, OpenAI Codex CLI, and Gemini CLI how to run OmniPilot's perceive-act loop, Android Native & IME control, and error recovery safely.
+- **`.agents/skills/omnipilot/` (`agentskills.io` Agent Skill)**: Portable, Markdown-only skill package ([`SKILL.md`](.agents/skills/omnipilot/SKILL.md) + `references/`) teaching Antigravity, Claude Code, OpenAI Codex CLI, and Gemini CLI how to run OmniPilot's observe-first MCP/CLI loop, Android Native & IME control, and error recovery safely.
 
 ---
 
 ## Documentation Index
 
 - **[Getting Started](docs/GETTING_STARTED.md)** — Install CLI, start `omnic serve`, pair Android/Desktop/Browser, install the Agent Skill, and configure VPS `wss://` TLS proxies.
-- **[AI Agent Guide](docs/AI_AGENT_GUIDE.md)** — End-to-end guide for Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI, and custom agent loops (`SKILL.md` installation, `--json` perception loop, Android & Desktop/Browser playbooks, CAPTCHA checkpoints).
-- **[CLI Reference](docs/CLI_REFERENCE.md)** — Complete command-by-command and flag-by-flag reference across all 34 CLI commands and 29 wire methods.
-- **[Android Guide](docs/ANDROID_GUIDE.md)** — Native Android OS automation (`AccessibilityService`, `OmniPilotImeService`, `MediaProjection`), Permission Matrix, Android 13+ Restricted Settings, and `github` vs `play` flavors.
-- **[Desktop & Browser Guide](docs/DESKTOP_AND_BROWSER_GUIDE.md)** — Windows, Linux (X11/Wayland), and macOS agent flags, hotkeys & OS prerequisites, plus Chromium MV3 Extension setup, HiDPI normalization, and boundaries.
-- **[Troubleshooting & Security](docs/TROUBLESHOOTING_AND_SECURITY.md)** — Security architecture, all 17 `ERR_*` codes with fixes, and FAQ.
-- **[Agent Skill (`SKILL.md`)](.agents/skills/omnipilot/SKILL.md)** — Standard `agentskills.io` skill for AI coding agents ([Mobile Control](.agents/skills/omnipilot/references/mobile-control.md), [CLI Playbook](.agents/skills/omnipilot/references/cli-playbook.md), [Error Recovery](.agents/skills/omnipilot/references/error-recovery.md)).
+- **[AI Agent Guide](docs/AI_AGENT_GUIDE.md)** — End-to-end guide for Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI, and MCP clients (`omnipilot-mcp` 18 tools, `SKILL.md` installation, observe-first loop, parameterized macros, CAPTCHA checkpoints).
+- **[CLI Reference](docs/CLI_REFERENCE.md)** — Complete command-by-command and flag-by-flag reference across all **39** CLI commands, **34** wire methods, and **18** MCP tools.
+- **[Android Guide](docs/ANDROID_GUIDE.md)** — Native Android OS automation (`AccessibilityService`, `OmniPilotImeService`, `MediaProjection`, `KeepAwakeManager`), Permission Matrix, Android 13+ Restricted Settings, and `github` vs `play` flavors.
+- **[Desktop & Browser Guide](docs/DESKTOP_AND_BROWSER_GUIDE.md)** — Windows, Linux (X11/Wayland), and macOS agent flags, hotkeys & OS prerequisites, plus Chromium MV3 Extension setup, HiDPI normalization, `observe`/`wait_for`, and boundaries.
+- **[Troubleshooting & Security](docs/TROUBLESHOOTING_AND_SECURITY.md)** — Security architecture, all **17** `ERR_*` codes with fixes, and FAQ.
+- **[Agent Skill (`SKILL.md`)](.agents/skills/omnipilot/SKILL.md)** — Standard `agentskills.io` skill for AI coding agents ([MCP Playbook](.agents/skills/omnipilot/references/mcp-playbook.md), [Mobile Control](.agents/skills/omnipilot/references/mobile-control.md), [CLI Playbook](.agents/skills/omnipilot/references/cli-playbook.md), [Error Recovery](.agents/skills/omnipilot/references/error-recovery.md)).
 - **[Architecture Blueprint (`PLAN.md`)](PLAN.md)** — Protocol framing, wire schemas, repository layout, and subsystem design.
 
 ---
@@ -233,7 +233,7 @@ server {
 
 ## CLI Command Reference
 
-All action commands accept `--target <id|platform|name>` (for multi-device routing), `--json` for structured machine output, and `--timeout <ms>` (default `15000`; `30000` for `files read`, `files write`, and `shell`; `audio` and long gestures auto-scale above `15000`). OmniPilot exposes **34 CLI commands** (5 daemon/IPC commands + 29 device action commands/shorthands over 29 wire `DEVICE_COMMANDS`).
+All action commands accept `--target <id|platform|name>` (for multi-device routing), `--json` for structured machine output, and `--timeout <ms>` (default `15000`; `30000` for `files read`, `files write`, and `shell`; `audio`, `screenshot --frames`, `workflow`, and long gestures auto-scale above `15000`). OmniPilot exposes **39 CLI commands** (5 daemon/IPC commands + 34 device action commands/shorthands over **34** wire `DEVICE_COMMANDS`), plus the zero-dependency **`omnipilot-mcp`** stdio MCP server (**18** annotated tools).
 
 ### Daemon & Multi-Device
 - `omnic serve [--host 127.0.0.1] [--port 8765] [--public-url <url>] [--out-dir ./screenshots_omniC] [--daemon] [--idle-timeout <sec>] [--json]`
@@ -242,19 +242,24 @@ All action commands accept `--target <id|platform|name>` (for multi-device routi
 - `omnic status [--timeout <ms>] [--json]`
 - `omnic stop [--timeout <ms>] [--json]`
 
-### Capture & UI Inspection
-- `omnic screenshot [--target <dev>] [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto|accessibility|projection|desktop|browser] [--json]`
+### Capture, Fast Perception & Automation Control
+- `omnic observe [--compact | --full-tree] [--diff] [--interactive-only] [--screenshot none|thumb|full] [--max-elements <1..500>] [--format json|text] [--watch] [--interval-ms <100..5000>] [--max-events <1..1000>] [--out-dir ./screenshots_omniC] [--target <dev>] [--json]`
+- `omnic workflow (--steps-file <path> | --steps '<json>' | --run <name> | --list-macros | --delete-macro <name>) [--save <name>] [--description <text>] [--var <key=value>]... [--stop-on-error | --continue-on-error] [--keep-screen-on-minutes <0..120>] [--no-final-observe] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--json]`
+- `omnic wait-for [--text <str>] [--text-contains <str>] [--text-gone <str>] [--content-desc <str>] [--content-desc-contains <str>] [--content-desc-gone <str>] [--resource-id <str>] [--package <str>] [--class-name <str>] [--timeout-ms <100..300000>] [--interval-ms <60..2000>] [--target <dev>] [--json]`
+- `omnic action-status [--action-id <id> | <id>] [--target <dev>] [--json]`
+- `omnic screen-keep-awake <on|off|status> [--timeout-min <1..120>] [--target <dev>] [--json]`
+- `omnic screenshot [--target <dev>] [--out-dir ./screenshots_omniC] [--name <prefix>] [--no-ui] [--method auto|accessibility|projection|desktop|browser] [--max-width <64..4096>] [--quality <1..100>] [--format png|jpeg] [--crop <x,y,w,h>] [--frames <1..12>] [--interval-ms <50..5000>] [--contact-sheet] [--json]`
 - `omnic ui-tree [--target <dev>] [--out-dir ./screenshots_omniC] [--name <prefix>] [--stdout] [--include-all] [--json]`
 - `omnic audio [--target <dev>] [--duration <1..60>] [--source internal|mic] [--out-dir ./audio_omniC] [--name <prefix>] [--json]` *(Android & Desktop; returns `ERR_UNSUPPORTED` on Browser)*
 
 ### Pointer, Touch, Mouse & Gaming Input
-- `omnic tap --x <int> --y <int> [--duration 50] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
-- `omnic click --x <int> --y <int> [--button left|right|middle] [--clicks <1..5>] [--duration 50] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
+- `omnic tap (--x <int> --y <int> | --text <str> | --content-desc <str> | --resource-id <str> | --class-name <str> | --ref <eN>) [--nth <n>] [--duration 50] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
+- `omnic click (--x <int> --y <int> | --text <str> | --content-desc <str> | --resource-id <str> | --class-name <str> | --ref <eN>) [--nth <n>] [--button left|right|middle] [--clicks <1..5>] [--duration 50] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
 - `omnic move (--x <int> --y <int> | --waypoints '[[x,y],...]') [--duration 250] [--curve <-2000..2000>] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
-- `omnic scroll [--x <int> --y <int>] (--direction up|down|left|right [--amount <1..100>] | --dx <-100..100> --dy <-100..100>) [--duration 200] [--human] [--target <dev>] [--json]`
-- `omnic long-press --x <int> --y <int> [--duration 600] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
-- `omnic swipe --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 0] [--hold-end-ms 0] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]`
-- `omnic drag --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 150] [--hold-end-ms 100] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]` *(drag & drop alias for `swipe` with precision start/end holds)*
+- `omnic scroll [--x <int> --y <int>] (--direction up|down|left|right [--amount <1..100>] | --dx <-100..100> --dy <-100..100>) [--duration 200] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--target <dev>] [--json]`
+- `omnic long-press (--x <int> --y <int> | --text <str> | --content-desc <str> | --resource-id <str> | --class-name <str> | --ref <eN>) [--nth <n>] [--duration 600] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
+- `omnic swipe --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 0] [--hold-end-ms 0] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]`
+- `omnic drag --x1 <int> --y1 <int> --x2 <int> --y2 <int> [--duration 300] [--hold-start-ms 150] [--hold-end-ms 100] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--curve <-2000..2000>] [--jitter <0..200>] [--target <dev>] [--json]` *(drag & drop alias for `swipe` with precision start/end holds)*
 - `omnic pinch --x <int> --y <int> --scale <0.05..20> [--spread 250] [--duration 350] [--human] [--target <dev>] [--json]`
 - `omnic gesture (--strokes '<json>' | --segments '<json>') [--smooth] [--target <dev>] [--json]` *(Android supports up to 10 concurrent strokes, 20 chained segments with `willContinue`/`continuesFrom` on API 26+, and `--smooth`; Desktop & Browser execute stroke/segment sequences via mouse/DOM pointer emulation)*
 - `omnic multi-tap (--points '[[x1,y1],[x2,y2],...]' | --point x,y --point x,y ...) [--duration 50] [--stagger-ms 0] [--human] [--jitter <0..200>] [--target <dev>] [--json]`
@@ -263,9 +268,9 @@ All action commands accept `--target <id|platform|name>` (for multi-device routi
 - `omnic rotate --x <int> --y <int> --angle <-720..720> [--radius 200] [--start-angle 0] [--duration 400] [--human] [--target <dev>] [--json]`
 - `omnic combo (--steps '<json>' | --x <int> --y <int> --count <1..50> [--interval-ms 40] [--duration-ms 30] [--jitter <0..200>] [--human]) [--repeat <1..20>] [--target <dev>] [--json]` *(sequence of `tap`, `click`, `move`, `scroll`, `swipe`, `multi_tap`, `wait`, `key`, `type`, `joystick`; max 50 steps, `--repeat 1..20`, 60s total duration cap, instant pause/disconnect abort)*
 - `omnic rapid-tap --x <int> --y <int> [--count 5] [--interval-ms 40] [--duration-ms 30] [--jitter <0..200>] [--human] [--target <dev>] [--json]`
-- `omnic type --text "<string>" [--clear] [--submit] [--mode auto|paste|step] [--delay-ms <0..2000>] [--human] [--target <dev>] [--json]`
-- `omnic key --key <KEY|MOD+KEY> [--action press|down|up] [--repeat <1..50>] [--human] [--target <dev>] [--json]`
-- `omnic hotkey --keys <MOD+KEY> [--action press|down|up] [--repeat <1..50>] [--human] [--target <dev>] [--json]`
+- `omnic type --text "<string>" [--into-text <str> | --into-desc <str> | --into-id <str> | --into-class <str> | --into-ref <eN>] [--into-nth <n>] [--clear] [--submit] [--mode auto|paste|step] [--delay-ms <0..2000>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--target <dev>] [--json]`
+- `omnic key --key <KEY|MOD+KEY> [--action press|down|up] [--repeat <1..50>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--target <dev>] [--json]`
+- `omnic hotkey --keys <MOD+KEY> [--action press|down|up] [--repeat <1..50>] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--human] [--target <dev>] [--json]`
 
 Supported `key` / `hotkey` tokens (up to 5 keys, modifiers `CTRL`/`LCTRL`/`RCTRL`, `ALT`/`LALT`/`RALT`, `SHIFT`/`LSHIFT`/`RSHIFT`, `META`/`LWIN`/`RWIN` plus aliases `CONTROL`, `OPTION`, `WIN`, `SUPER`, `CMD`, `COMMAND`, `ESC`, `RETURN`, `DEL`, `INS`, `PGUP`, `PGDN`, `PRTSC`):
 - **Navigation & System**: `HOME`, `BACK`, `RECENTS`, `NOTIFICATIONS`, `QUICK_SETTINGS`, `POWER_DIALOG`, `ENTER`, `LOCK_SCREEN`, `TAKE_SCREENSHOT`, `DPAD_UP`, `DPAD_DOWN`, `DPAD_LEFT`, `DPAD_RIGHT`, `DPAD_CENTER`, `TAB`, `ESCAPE`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `SPACE`, `BACKSPACE`, `DELETE`, `INSERT`, `END`, `PAGE_UP`, `PAGE_DOWN`, `CAPS_LOCK`, `NUM_LOCK`, `SCROLL_LOCK`, `PRINT_SCREEN`, `PAUSE`, `MENU`, `APPS`
@@ -273,8 +278,8 @@ Supported `key` / `hotkey` tokens (up to 5 keys, modifiers `CTRL`/`LCTRL`/`RCTRL
 - **Punctuation & Media**: `MINUS` (`-`), `EQUALS` (`=`), `PLUS`, `LEFT_BRACKET` (`[`), `RIGHT_BRACKET` (`]`), `BACKSLASH` (`\`), `SEMICOLON` (`;`), `APOSTROPHE` (`'`), `GRAVE` (`` ` ``), `COMMA` (`,`), `PERIOD` (`.`), `SLASH` (`/`), `VOLUME_UP`, `VOLUME_DOWN`, `VOLUME_MUTE`, `MEDIA_PLAY_PAUSE`, `MEDIA_NEXT`, `MEDIA_PREV`, `MEDIA_STOP`
 
 ### Apps, Windows, Browser, Shell & Files
-- `omnic launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args '["..."]'] [--target <dev>] [--json]` *(launches Android app/activity, Desktop executable/app, or focuses/opens matching Browser tab)*
-- `omnic open-url --url "<https://...>" [--target <dev>] [--json]` *(enforces `http://`/`https://` on Android & rejects `javascript:`, `vbscript:`, `data:` on Browser with `ERR_USER_DENIED`)*
+- `omnic launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args '["..."]'] [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--target <dev>] [--json]` *(launches Android app/activity, Desktop executable/app, or focuses/opens matching Browser tab)*
+- `omnic open-url --url "<https://...>" [--speed fast|normal|human] [--observe] [--observe-diff] [--settle-ms <ms>] [--action-id <id>] [--target <dev>] [--json]` *(enforces `http://`/`https://` on Android & rejects `javascript:`, `vbscript:`, `data:` on Browser with `ERR_USER_DENIED`)*
 - `omnic windows list [--target <dev>] [--json]` *(Desktop windows or Browser tabs; returns `ERR_UNSUPPORTED` on Android)*
 - `omnic windows focus (--id <id> | --title "<substr>" | --pid <int>) [--target <dev>] [--json]` *(Desktop window or Browser tab focus; returns `ERR_UNSUPPORTED` on Android)*
 - `omnic browser tabs [--target <dev>] [--json]` *(Browser Extension only; returns `ERR_UNSUPPORTED` on Android)*
@@ -390,9 +395,11 @@ GitHub Releases (`v*` tags via `.github/workflows/release.yml`) publish **10 art
 ### CLI (`cli/`) & Browser Extension (`extension/`) (Local, Offline)
 
 ```bash
-find cli extension -name "*.js" -print0 | xargs -0 -n1 node --check
+find cli extension \( -name "*.js" -o -name "*.mjs" \) -print0 | xargs -0 -n1 node --check
 node --test cli/test/*.test.js extension/test/*.test.js
 node cli/bin/omnipilot.js --help && node cli/bin/omnipilot.js --version
+node cli/bin/omnipilot-mcp.js --help && node cli/bin/omnipilot-mcp.js --version
+node cli/scripts/benchmark.mjs --target android --json
 ```
 
 ### Desktop Go Agent (`desktop/`) (Local, Offline & Cross-Compile)

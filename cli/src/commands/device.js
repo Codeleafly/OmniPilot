@@ -1,5 +1,5 @@
 import { sendIpcCommand } from '../ipc/client.js';
-import { ERROR_CODES, ProtocolError } from '../protocol/schema.js';
+import { ERROR_CODES, ProtocolError, SPEED_TIERS } from '../protocol/schema.js';
 import {
   dispatchDeviceCommand,
   parseCommandArgs,
@@ -8,6 +8,7 @@ import {
   parseTimeoutMs,
   printResult,
 } from './helpers.js';
+import { smartSettleObserve, speedToSettleMs } from './superfast.js';
 
 export async function runLaunchCommand(args) {
   const { values } = parseCommandArgs(args, {
@@ -15,59 +16,145 @@ export async function runLaunchCommand(args) {
     component: { type: 'string' },
     app: { type: 'string' },
     args: { type: 'string' },
+    observe: { type: 'boolean', default: false },
+    'observe-diff': { type: 'boolean', default: false },
+    'settle-ms': { type: 'string' },
+    speed: { type: 'string' },
+    'action-id': { type: 'string' },
   });
   if (values.help) {
-    process.stdout.write('Usage: omnipilot launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args \'["..."]\'] [--target <dev>] [--json]\n');
+    process.stdout.write('Usage: omnipilot launch (--package <pkg> | --component <pkg/activity> | --app <name_or_path>) [--args \'["..."]\'] [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--json]\n');
     return;
   }
   if (!values.package && !values.component && !values.app) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'launch requires --package, --component, or --app.');
   }
+  if (values.speed !== undefined && !SPEED_TIERS.has(values.speed)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --speed "${values.speed}". Use fast, normal, or human.`);
+  }
 
+  const settleMs = parseIntOpt(values['settle-ms'], 'settle-ms', { min: 0, max: 5000 });
+  const timeoutMs = parseTimeoutMs(values.timeout);
+  const wantObserve = Boolean(values.observe || values['observe-diff']);
   const params = {
     packageName: values.package || null,
     component: values.component || null,
     ...(values.app ? { app: values.app } : {}),
     ...(values.args ? { args: parseJsonOpt(values.args, 'args') } : {}),
+    ...(values.speed ? { speed: values.speed } : {}),
+    ...(values['action-id'] ? { actionId: values['action-id'] } : {}),
   };
+
+  let prevSnapshot = null;
+  let prevHash = null;
+  if (wantObserve) {
+    const cachedRes = await sendIpcCommand({
+      action: 'daemon.observe_cache',
+      params: { action: 'get' },
+      target: values.target,
+      timeoutMs: 2000,
+    }).catch(() => null);
+    prevSnapshot = cachedRes?.ok ? (cachedRes.data?.snapshot || null) : null;
+    prevHash = prevSnapshot?.hash || null;
+  }
 
   const res = await dispatchDeviceCommand({
     action: 'launch',
     target: values.target,
+    actionId: values['action-id'],
     params,
-    timeoutMs: parseTimeoutMs(values.timeout),
+    timeoutMs,
   });
+
+  const obsData = wantObserve
+    ? await smartSettleObserve({
+      target: values.target,
+      prevHash,
+      prevSnapshot,
+      diff: Boolean(values['observe-diff']),
+      maxWaitMs: speedToSettleMs(values.speed || 'normal', settleMs ?? (values.speed === 'fast' ? 600 : 1400)),
+      timeoutMs,
+    }).catch(() => null)
+    : null;
 
   printResult({
     json: values.json,
-    data: res.data || {},
-    lines: [`Launched ${values.app || values.component || values.package}`],
+    data: { ...(res.data || {}), ...(obsData ? { observation: obsData } : {}) },
+    lines: [
+      `Launched ${values.app || values.component || values.package}`,
+      ...(obsData?.snapshotText ? [obsData.snapshotText] : []),
+    ],
   });
 }
 
 export async function runOpenUrlCommand(args) {
   const { values } = parseCommandArgs(args, {
     url: { type: 'string' },
+    observe: { type: 'boolean', default: false },
+    'observe-diff': { type: 'boolean', default: false },
+    'settle-ms': { type: 'string' },
+    speed: { type: 'string' },
+    'action-id': { type: 'string' },
   });
   if (values.help) {
-    process.stdout.write('Usage: omnipilot open-url --url "<https://...>" [--target <dev>] [--json]\n');
+    process.stdout.write('Usage: omnipilot open-url --url "<https://...>" [--observe] [--observe-diff] [--settle-ms <ms>] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--json]\n');
     return;
   }
   if (!values.url) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'open-url requires --url.');
   }
+  if (values.speed !== undefined && !SPEED_TIERS.has(values.speed)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --speed "${values.speed}". Use fast, normal, or human.`);
+  }
+
+  const settleMs = parseIntOpt(values['settle-ms'], 'settle-ms', { min: 0, max: 5000 });
+  const timeoutMs = parseTimeoutMs(values.timeout);
+  const wantObserve = Boolean(values.observe || values['observe-diff']);
+  const params = {
+    url: values.url,
+    ...(values.speed ? { speed: values.speed } : {}),
+    ...(values['action-id'] ? { actionId: values['action-id'] } : {}),
+  };
+
+  let prevSnapshot = null;
+  let prevHash = null;
+  if (wantObserve) {
+    const cachedRes = await sendIpcCommand({
+      action: 'daemon.observe_cache',
+      params: { action: 'get' },
+      target: values.target,
+      timeoutMs: 2000,
+    }).catch(() => null);
+    prevSnapshot = cachedRes?.ok ? (cachedRes.data?.snapshot || null) : null;
+    prevHash = prevSnapshot?.hash || null;
+  }
 
   const res = await dispatchDeviceCommand({
     action: 'open_url',
     target: values.target,
-    params: { url: values.url },
-    timeoutMs: parseTimeoutMs(values.timeout),
+    actionId: values['action-id'],
+    params,
+    timeoutMs,
   });
+
+  const obsData = wantObserve
+    ? await smartSettleObserve({
+      target: values.target,
+      prevHash,
+      prevSnapshot,
+      diff: Boolean(values['observe-diff']),
+      maxWaitMs: speedToSettleMs(values.speed || 'normal', settleMs ?? (values.speed === 'fast' ? 600 : 1400)),
+      timeoutMs,
+    }).catch(() => null)
+    : null;
 
   printResult({
     json: values.json,
-    data: res.data || { url: values.url },
-    lines: [`Opened URL on device: ${values.url}`],
+    data: { ...(res.data || { url: values.url }), ...(obsData ? { observation: obsData } : {}) },
+    lines: [
+      `Opened URL on device: ${values.url}`,
+      ...(obsData?.snapshotText ? [obsData.snapshotText] : []),
+    ],
   });
 }
 

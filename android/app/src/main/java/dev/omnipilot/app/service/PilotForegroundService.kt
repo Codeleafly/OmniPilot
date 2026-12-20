@@ -144,11 +144,16 @@ class PilotForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private lateinit var wsClient: PilotWsClient
+    private lateinit var keepAwake: KeepAwakeManager
+    private val actionIdCache = ActionIdCache()
+    @Volatile
+    private var lastObservedRefs: Map<String, dev.omnipilot.app.protocol.PointDto> = emptyMap()
     @Volatile
     private var isForegroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
+        keepAwake = KeepAwakeManager(this)
         createNotificationChannels()
         wsClient = PilotWsClient(this) { id, command, params, uploadedBytes ->
             executeRemoteCommand(id, command, params, uploadedBytes)
@@ -161,12 +166,20 @@ class PilotForegroundService : Service() {
                     updateNotification()
                 }
                 if (st.state == ConnectionState.CONNECTED) {
+                    if (!SafetyGate.isPaused.value) {
+                        keepAwake.acquire(timeoutMin = 10)
+                    }
                     pushDeviceStatus()
+                } else if (st.state == ConnectionState.DISCONNECTED) {
+                    keepAwake.releaseAll()
                 }
             }
         }
         serviceScope.launch {
-            SafetyGate.isPaused.collectLatest {
+            SafetyGate.isPaused.collectLatest { paused ->
+                if (paused) {
+                    keepAwake.releaseAll()
+                }
                 if (isForegroundStarted) {
                     updateNotification()
                 }
@@ -267,6 +280,7 @@ class PilotForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        keepAwake.releaseAll()
         wsClient.disconnect(clearCredentials = true)
         ScreenCaptureManager.releaseProjection()
         SafetyGate.cancelPendingConfirmation()
@@ -278,6 +292,7 @@ class PilotForegroundService : Service() {
     }
 
     private fun shutdownService() {
+        keepAwake.releaseAll()
         wsClient.disconnect(clearCredentials = true)
         ScreenCaptureManager.releaseProjection()
         SafetyGate.cancelPendingConfirmation()
@@ -512,6 +527,27 @@ class PilotForegroundService : Service() {
             return
         }
 
+        if (command != "device_info" && command != "action_status") {
+            keepAwake.renewIfActive(timeoutMin = 10)
+        }
+        val actionId = SuperfastSupport.optActionId(params)
+        if (actionId != null && command != "action_status") {
+            val cached = actionIdCache.get(actionId)
+            if (cached != null) {
+                if (cached.status == "executed" && cached.data != null) {
+                    wsClient.sendCommandResponse(id = id, ok = true, data = cached.data)
+                    return
+                }
+                if (cached.status == "failed") {
+                    wsClient.sendCommandResponse(
+                        id = id,
+                        ok = false,
+                        error = CmdErrorDto(cached.errorCode ?: ErrorCodes.ERR_INTERNAL, cached.errorMessage ?: "Cached action failed"),
+                    )
+                    return
+                }
+            }
+        }
         try {
             val data: JsonElement = when (command) {
                 "device_info" -> {
@@ -531,6 +567,9 @@ class PilotForegroundService : Service() {
                         put("batteryLevel", getBatteryLevel())
                         put("activePackage", PilotAccessibilityService.instance?.getCurrentPackage() ?: "")
                         put("paused", SafetyGate.isPaused.value)
+                        put("screenOn", keepAwake.isScreenOn())
+                        put("keyguardLocked", keepAwake.isKeyguardLocked())
+                        put("keepAwake", keepAwake.status())
                         put("imeEnabled", imeEnabled)
                         put("imeSelected", imeSelected)
                         put("imeActive", imeActive)
@@ -542,6 +581,341 @@ class PilotForegroundService : Service() {
                         )
                         put("screen", ProtocolJson.json.encodeToJsonElement(screen))
                         put("permissions", ProtocolJson.json.encodeToJsonElement(collectPermissionsState()))
+                    }
+                }
+
+                "action_status" -> {
+                    val aid = CommandValidator.requireString(params, "actionId")
+                    val cached = actionIdCache.get(aid)
+                    buildJsonObject {
+                        put("actionId", aid)
+                        put("status", cached?.status ?: "unknown")
+                        cached?.data?.let { put("result", it) }
+                        if (cached?.errorCode != null || cached?.errorMessage != null) {
+                            put(
+                                "error",
+                                buildJsonObject {
+                                    put("code", cached.errorCode ?: ErrorCodes.ERR_INTERNAL)
+                                    put("message", cached.errorMessage ?: "Command failed")
+                                },
+                            )
+                        }
+                        cached?.timestamp?.let { put("timestamp", it) }
+                    }
+                }
+
+                "screen_keep_awake" -> {
+                    val act = CommandValidator.requireString(params, "action")
+                    when (act) {
+                        "on" -> {
+                            val mins = CommandValidator.optInt(params, "timeoutMin", 1, 120) ?: 10
+                            keepAwake.acquire(mins)
+                        }
+                        "off" -> keepAwake.release()
+                        "status" -> keepAwake.status()
+                        else -> throw IllegalArgumentException("screen_keep_awake action must be on, off, or status.")
+                    }
+                }
+
+                "observe" -> {
+                    val acc = requireAccessibility()
+                    val includeAll = CommandValidator.optBoolean(params, "includeAll", false)
+                    val compact = !includeAll && CommandValidator.optBoolean(params, "compact", true)
+                    val interactiveOnly = CommandValidator.optBoolean(params, "interactiveOnly", false)
+                    val maxElements = (CommandValidator.optInt(params, "maxElements", 1, 500) ?: 200)
+                    val elements = acc.dumpUiTree(includeAll)
+                    val activePkg = acc.getCurrentPackage() ?: ""
+                    val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val (compactArr, refMap) = SuperfastSupport.buildCompactElementsJson(
+                        elements,
+                        maxElements = maxElements,
+                        compact = compact,
+                        interactiveOnly = interactiveOnly,
+                    )
+                    lastObservedRefs = refMap
+                    val hash = SuperfastSupport.computeObservationHash(activePkg, elements)
+                    val shotMode = CommandValidator.optString(params, "screenshot") ?: "none"
+                    var hasBinary = false
+                    var totalChunks = 0
+                    var sha = ""
+                    var transformJson: JsonObject? = null
+                    if (shotMode == "thumb" || shotMode == "full") {
+                        runCatching {
+                            val cap = ScreenCaptureManager.capturePng(this, "auto", acc)
+                            val transformed = if (shotMode == "thumb") {
+                                SuperfastSupport.transformScreenshot(cap.pngBytes, 360, 72, "jpeg", null)
+                            } else {
+                                SuperfastSupport.TransformedImage(cap.pngBytes, "image/png", null)
+                            }
+                            sha = HmacAuth.sha256Hex(transformed.bytes)
+                            totalChunks = wsClient.sendBinaryPayload(id, "screenshot", transformed.mime, transformed.bytes, sha)
+                            transformJson = transformed.transform
+                            hasBinary = true
+                        }
+                    }
+                    buildJsonObject {
+                        put("timestamp", Instant.now().toString())
+                        put("screen", ProtocolJson.json.encodeToJsonElement(screen))
+                        put("activePackage", activePkg)
+                        put("screenOn", keepAwake.isScreenOn())
+                        put("keyguardLocked", keepAwake.isKeyguardLocked())
+                        put("keepAwake", keepAwake.status())
+                        put("elementCount", compactArr.size)
+                        put("totalCount", elements.size)
+                        put("elements", compactArr)
+                        put("hash", hash)
+                        if (hasBinary) {
+                            put("hasBinary", true)
+                            put("totalChunks", totalChunks)
+                            put("sha256", sha)
+                            transformJson?.let { put("captureTransform", it) }
+                        }
+                    }
+                }
+
+                "wait_for" -> {
+                    val acc = requireAccessibility()
+                    val timeoutMs = (CommandValidator.optInt(params, "timeoutMs", 100, 300_000) ?: 15_000).toLong()
+                    val startMs = SystemClock.elapsedRealtime()
+                    var matched = false
+                    var lastElements = acc.dumpUiTree(false)
+                    var lastPkg = acc.getCurrentPackage() ?: ""
+                    while (true) {
+                        if (SafetyGate.isPaused.value) throw PausedByUserException()
+                        lastElements = acc.dumpUiTree(false)
+                        lastPkg = acc.getCurrentPackage() ?: ""
+                        if (SuperfastSupport.matchesWaitConditions(lastPkg, lastElements, params)) {
+                            matched = true
+                            break
+                        }
+                        val elapsed = SystemClock.elapsedRealtime() - startMs
+                        if (elapsed >= timeoutMs) break
+                        val prevSeq = acc.uiEventSeq.value
+                        val sliceEnd = SystemClock.elapsedRealtime() + 120L.coerceAtMost(timeoutMs - elapsed)
+                        while (SystemClock.elapsedRealtime() < sliceEnd && acc.uiEventSeq.value == prevSeq) {
+                            delay(25L)
+                        }
+                    }
+                    val (compactArr, refMap) = SuperfastSupport.buildCompactElementsJson(lastElements, 200)
+                    lastObservedRefs = refMap
+                    buildJsonObject {
+                        put("found", matched)
+                        put("elapsedMs", SystemClock.elapsedRealtime() - startMs)
+                        put(
+                            "lastSeen",
+                            buildJsonObject {
+                                put("activePackage", lastPkg)
+                                put("elements", compactArr)
+                                put("hash", SuperfastSupport.computeObservationHash(lastPkg, lastElements))
+                            },
+                        )
+                    }
+                }
+
+                "workflow" -> {
+                    val acc = requireAccessibility()
+                    val stepsArr = params["steps"] as? kotlinx.serialization.json.JsonArray
+                        ?: throw IllegalArgumentException("workflow requires non-empty 'steps' array.")
+                    val stopOnError = CommandValidator.optBoolean(params, "stopOnError", true)
+                    val finalObserve = CommandValidator.optBoolean(params, "finalObserve", true)
+                    val keepMin = CommandValidator.optInt(params, "keepScreenOnMinutes", 0, 120) ?: 0
+                    if (keepMin > 0) keepAwake.acquire(keepMin)
+                    try {
+                        val stepResults = mutableListOf<JsonElement>()
+                        var stoppedAt: Int? = null
+                        val screen = ScreenCaptureManager.getScreenInfo(this)
+                        for ((idx, rawEl) in stepsArr.withIndex()) {
+                            if (SafetyGate.isPaused.value) throw PausedByUserException()
+                            val stepObj = rawEl as? JsonObject
+                                ?: throw IllegalArgumentException("workflow steps[$idx] must be an object.")
+                            val stepType = CommandValidator.requireString(stepObj, "type")
+                            val t0 = SystemClock.elapsedRealtime()
+                            val stepAid = SuperfastSupport.optActionId(stepObj)
+                            try {
+                                when (stepType) {
+                                    "wait_ms" -> {
+                                        val dur = (CommandValidator.optInt(stepObj, "durationMs", 1, 60_000) ?: 100).toLong()
+                                        if (!SafetyGate.awaitDelayUnlessPaused(dur)) throw PausedByUserException()
+                                    }
+                                    "tap", "tap_selector" -> {
+                                        val sel = SuperfastSupport.optSelector(stepObj)
+                                        if (sel != null) {
+                                            when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
+                                                is SelectorResolveResult.Matched -> GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
+                                                is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
+                                                is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                                            }
+                                        } else {
+                                            val req = CommandValidator.parseTap(stepObj, false)
+                                            GestureEngine.tap(acc, req.x, req.y, req.durationMs, screen.width, screen.height, req.human, req.jitter)
+                                        }
+                                    }
+                                    "long_press" -> {
+                                        val sel = SuperfastSupport.optSelector(stepObj)
+                                        if (sel != null) {
+                                            val dur = (CommandValidator.optInt(stepObj, "durationMs", 1, 60_000) ?: 600).toLong()
+                                            when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
+                                                is SelectorResolveResult.Matched -> GestureEngine.tap(acc, r.center.x, r.center.y, dur, screen.width, screen.height, false, null)
+                                                is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
+                                                is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                                            }
+                                        } else {
+                                            val req = CommandValidator.parseTap(stepObj, true)
+                                            GestureEngine.tap(acc, req.x, req.y, req.durationMs, screen.width, screen.height, req.human, req.jitter)
+                                        }
+                                    }
+                                    "click" -> {
+                                        val req = CommandValidator.parseClick(stepObj)
+                                        GestureEngine.click(acc, req.x, req.y, req.button, req.clicks, req.durationMs, screen.width, screen.height, req.human, req.jitter)
+                                    }
+                                    "move" -> {
+                                        val req = CommandValidator.parseMove(stepObj)
+                                        executeMove(acc, req.x, req.y, req.waypoints)
+                                    }
+                                    "type", "type_selector" -> {
+                                        val sel = SuperfastSupport.optSelector(stepObj)
+                                        if (sel != null) {
+                                            when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
+                                                is SelectorResolveResult.Matched -> {
+                                                    GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
+                                                    if (!SafetyGate.awaitDelayUnlessPaused(80L)) throw PausedByUserException()
+                                                }
+                                                is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
+                                                is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                                            }
+                                        }
+                                        val req = CommandValidator.parseType(stepObj)
+                                        executeType(req.text, req.clear, req.submit, req.mode, req.delayMs, req.human)
+                                    }
+                                    "key", "hotkey" -> {
+                                        val req = CommandValidator.parseKey(stepObj)
+                                        executeKey(req)
+                                    }
+                                    "wait_for" -> {
+                                        val wt = (CommandValidator.optInt(stepObj, "timeoutMs", 100, 300_000) ?: 15_000).toLong()
+                                        val ws = SystemClock.elapsedRealtime()
+                                        var ok = false
+                                        while (SystemClock.elapsedRealtime() - ws < wt) {
+                                            if (SafetyGate.isPaused.value) throw PausedByUserException()
+                                            if (SuperfastSupport.matchesWaitConditions(acc.getCurrentPackage() ?: "", acc.dumpUiTree(false), stepObj)) {
+                                                ok = true
+                                                break
+                                            }
+                                            if (!SafetyGate.awaitDelayUnlessPaused(60L)) throw PausedByUserException()
+                                        }
+                                        if (!ok) throw TimeoutStepException("wait_for step[$idx] timed out.")
+                                    }
+                                    "launch" -> {
+                                        val req = CommandValidator.parseLaunch(stepObj)
+                                        val intent = when {
+                                            !req.component.isNullOrBlank() -> {
+                                                val comp = ComponentName.unflattenFromString(req.component)
+                                                    ?: throw IllegalArgumentException("Invalid component '${req.component}'.")
+                                                Intent().setComponent(comp)
+                                            }
+                                            !req.packageName.isNullOrBlank() -> resolveLaunchIntent(req.packageName)
+                                                ?: throw ActivityNotFoundException("App not found: ${req.packageName}")
+                                            else -> throw IllegalArgumentException("launch requires packageName or component.")
+                                        }
+                                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        startActivity(intent)
+                                    }
+                                    "open_url" -> {
+                                        val url = CommandValidator.parseOpenUrl(stepObj)
+                                        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        (PilotAccessibilityService.instance ?: this).startActivity(viewIntent)
+                                    }
+                                    "clipboard" -> {
+                                        val req = CommandValidator.parseClipboard(stepObj)
+                                        withContext(Dispatchers.Main) {
+                                            val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            if (req.action == "set") {
+                                                cb.setPrimaryClip(ClipData.newPlainText("omnipilot", req.text.orEmpty()))
+                                            }
+                                        }
+                                    }
+                                    "scroll" -> {
+                                        val req = CommandValidator.parseScroll(stepObj)
+                                        GestureEngine.scroll(acc, req.x, req.y, req.direction, req.amount, req.dx, req.dy, req.durationMs, screen.width, screen.height, req.human)
+                                    }
+                                    "swipe" -> {
+                                        val req = CommandValidator.parseSwipe(stepObj)
+                                        GestureEngine.swipe(acc, req.x1, req.y1, req.x2, req.y2, req.durationMs, screen.width, screen.height, req.human, req.curve, req.jitter, req.holdStartMs, req.holdEndMs)
+                                    }
+                                    "observe" -> {
+                                        val els = acc.dumpUiTree(false)
+                                        val (_, rMap) = SuperfastSupport.buildCompactElementsJson(els, 200)
+                                        lastObservedRefs = rMap
+                                    }
+                                    "screenshot", "capture_series" -> {
+                                        val sReq = CommandValidator.parseScreenshot(stepObj)
+                                        val cap = ScreenCaptureManager.capturePng(this, sReq.method, acc)
+                                        val maxW = CommandValidator.optInt(stepObj, "maxWidth", 64, 4096)
+                                        val q = CommandValidator.optInt(stepObj, "quality", 1, 100)
+                                        val f = CommandValidator.optString(stepObj, "format")
+                                        val tr = SuperfastSupport.transformScreenshot(cap.pngBytes, maxW, q, f, null)
+                                        val sha = HmacAuth.sha256Hex(tr.bytes)
+                                        wsClient.sendBinaryPayload(id, "screenshot", tr.mime, tr.bytes, sha)
+                                    }
+                                    else -> throw IllegalArgumentException("Unsupported workflow step type: $stepType")
+                                }
+                                stepResults.add(
+                                    buildJsonObject {
+                                        put("index", idx)
+                                        put("type", stepType)
+                                        put("status", "ok")
+                                        put("ms", SystemClock.elapsedRealtime() - t0)
+                                        stepAid?.let { put("actionId", it) }
+                                    },
+                                )
+                            } catch (se: Throwable) {
+                                if (se is PausedByUserException || se is CancellationException) throw se
+                                val stepCode = mapErrorCode(se)
+                                stepResults.add(
+                                    buildJsonObject {
+                                        put("index", idx)
+                                        put("type", stepType)
+                                        put("status", "error")
+                                        put("ms", SystemClock.elapsedRealtime() - t0)
+                                        stepAid?.let { put("actionId", it) }
+                                        put(
+                                            "error",
+                                            buildJsonObject {
+                                                put("code", stepCode)
+                                                put("message", se.message ?: "step failed")
+                                            },
+                                        )
+                                    },
+                                )
+                                if (stopOnError) {
+                                    stoppedAt = idx
+                                    break
+                                }
+                            }
+                        }
+                        buildJsonObject {
+                            put("completed", stoppedAt == null)
+                            stoppedAt?.let { put("stoppedAt", it) }
+                            put("stepCount", stepResults.size)
+                            put("steps", kotlinx.serialization.json.JsonArray(stepResults))
+                            if (finalObserve && stoppedAt == null) {
+                                val els = acc.dumpUiTree(false)
+                                val (cArr, rMap) = SuperfastSupport.buildCompactElementsJson(els, 200)
+                                lastObservedRefs = rMap
+                                put(
+                                    "finalObserve",
+                                    buildJsonObject {
+                                        put("activePackage", acc.getCurrentPackage() ?: "")
+                                        put("elements", cArr)
+                                        put("hash", SuperfastSupport.computeObservationHash(acc.getCurrentPackage() ?: "", els))
+                                    },
+                                )
+                            }
+                        }
+                    } finally {
+                        if (keepMin > 0) keepAwake.release()
                     }
                 }
 
@@ -569,18 +943,59 @@ class PilotForegroundService : Service() {
                     if ((req.includeUi || req.method == "accessibility") && acc == null) {
                         throw AccessibilityDisabledException()
                     }
+                    val maxWidth = CommandValidator.optInt(params, "maxWidth", 64, 4096)
+                    val quality = CommandValidator.optInt(params, "quality", 1, 100)
+                    val fmt = CommandValidator.optString(params, "format")
+                    val frames = (CommandValidator.optInt(params, "frames", 1, 12) ?: 1)
+                    val intervalMs = (CommandValidator.optInt(params, "intervalMs", 50, 5000) ?: 200).toLong()
+                    val wantContactSheet = CommandValidator.optBoolean(params, "contactSheet", false)
+                    val cropObj = params["crop"] as? JsonObject
+                    val cropRect = if (cropObj != null) {
+                        val cx = CommandValidator.requireInt(cropObj, "x", 0, 100_000)
+                        val cy = CommandValidator.requireInt(cropObj, "y", 0, 100_000)
+                        val cw = CommandValidator.requireInt(cropObj, "w", 1, 100_000)
+                        val ch = CommandValidator.requireInt(cropObj, "h", 1, 100_000)
+                        android.graphics.Rect(cx, cy, cx + cw, cy + ch)
+                    } else {
+                        null
+                    }
+
                     val captured = ScreenCaptureManager.capturePng(this, req.method, acc)
+                    val finalImg: SuperfastSupport.TransformedImage
+                    var contactSheetBuilt = false
+                    if (frames > 1) {
+                        val framePngs = mutableListOf(captured.pngBytes)
+                        for (fi in 1 until frames) {
+                            delay(intervalMs)
+                            val next = runCatching { ScreenCaptureManager.capturePng(this, req.method, acc) }.getOrNull() ?: break
+                            framePngs.add(next.pngBytes)
+                        }
+                        val sheet = if (wantContactSheet) {
+                            SuperfastSupport.buildContactSheet(framePngs, fmt ?: "jpeg", quality ?: 78)
+                        } else {
+                            null
+                        }
+                        if (sheet != null) {
+                            finalImg = sheet
+                            contactSheetBuilt = true
+                        } else {
+                            finalImg = SuperfastSupport.transformScreenshot(captured.pngBytes, maxWidth, quality, fmt, cropRect)
+                        }
+                    } else {
+                        finalImg = SuperfastSupport.transformScreenshot(captured.pngBytes, maxWidth, quality, fmt, cropRect)
+                    }
+
                     val elements = if (req.includeUi && acc != null) {
                         acc.dumpUiTree(SafetyGate.includeNonInteractiveNodes.value)
                     } else {
                         emptyList()
                     }
-                    val sha256 = HmacAuth.sha256Hex(captured.pngBytes)
+                    val sha256 = HmacAuth.sha256Hex(finalImg.bytes)
                     val totalChunks = wsClient.sendBinaryPayload(
                         id = id,
                         kind = "screenshot",
-                        mime = "image/png",
-                        bytes = captured.pngBytes,
+                        mime = finalImg.mime,
+                        bytes = finalImg.bytes,
                         sha256 = sha256,
                     )
                     buildJsonObject {
@@ -588,6 +1003,11 @@ class PilotForegroundService : Service() {
                         put("screen", ProtocolJson.json.encodeToJsonElement(captured.screen))
                         put("activePackage", acc?.getCurrentPackage() ?: "")
                         put("captureMethod", captured.method)
+                        put("screenOn", keepAwake.isScreenOn())
+                        put("keyguardLocked", keepAwake.isKeyguardLocked())
+                        put("keepAwake", keepAwake.status())
+                        if (contactSheetBuilt) put("contactSheet", true)
+                        finalImg.transform?.let { put("captureTransform", it) }
                         put("elementCount", elements.size)
                         put("elements", ProtocolJson.json.encodeToJsonElement(elements))
                         put("hasBinary", true)
@@ -597,35 +1017,107 @@ class PilotForegroundService : Service() {
                 }
 
                 "tap", "long_press" -> {
-                    val req = CommandValidator.parseTap(params, isLongPress = command == "long_press")
                     val acc = requireAccessibility()
                     val screen = ScreenCaptureManager.getScreenInfo(this)
-                    val ok = GestureEngine.tap(acc, req.x, req.y, req.durationMs, screen.width, screen.height, req.human, req.jitter)
-                    buildJsonObject { put("dispatched", ok); put("x", req.x); put("y", req.y) }
+                    val sel = SuperfastSupport.optSelector(params)
+                    var matchedLabel: String? = null
+                    val x: Int
+                    val y: Int
+                    val dMs: Long
+                    val h: Boolean
+                    val j: Int?
+                    if (sel != null) {
+                        val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)
+                        when (r) {
+                            is SelectorResolveResult.Matched -> {
+                                x = r.center.x
+                                y = r.center.y
+                                matchedLabel = r.label.ifBlank { r.ref }
+                            }
+                            is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
+                            is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                        }
+                        dMs = (CommandValidator.optInt(params, "durationMs", 1, 60_000) ?: if (command == "long_press") 600 else 50).toLong()
+                        h = CommandValidator.optBoolean(params, "human", false)
+                        j = CommandValidator.optInt(params, "jitter", 0, 200)
+                    } else {
+                        val req = CommandValidator.parseTap(params, isLongPress = command == "long_press")
+                        x = req.x
+                        y = req.y
+                        dMs = req.durationMs
+                        h = req.human
+                        j = req.jitter
+                    }
+                    val ok = GestureEngine.tap(acc, x, y, dMs, screen.width, screen.height, h, j)
+                    val obs = maybeBuildObservationJson(params)
+                    buildJsonObject {
+                        put("dispatched", ok)
+                        put("x", x)
+                        put("y", y)
+                        matchedLabel?.let { put("matched", it) }
+                        obs?.let { put("observation", it) }
+                    }
                 }
 
                 "click" -> {
-                    val req = CommandValidator.parseClick(params)
                     val acc = requireAccessibility()
                     val screen = ScreenCaptureManager.getScreenInfo(this)
+                    val sel = SuperfastSupport.optSelector(params)
+                    var matchedLabel: String? = null
+                    val x: Int
+                    val y: Int
+                    val button: String
+                    val clicks: Int
+                    val durationMs: Long
+                    val human: Boolean
+                    val jitter: Int?
+                    if (sel != null) {
+                        val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)
+                        when (r) {
+                            is SelectorResolveResult.Matched -> {
+                                x = r.center.x
+                                y = r.center.y
+                                matchedLabel = r.label.ifBlank { r.ref }
+                            }
+                            is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
+                            is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                        }
+                        button = (CommandValidator.optString(params, "button") ?: "left").lowercase()
+                        clicks = CommandValidator.optInt(params, "clicks", 1, 5) ?: 1
+                        durationMs = (CommandValidator.optInt(params, "durationMs", 1, 60_000) ?: 50).toLong()
+                        human = CommandValidator.optBoolean(params, "human", false)
+                        jitter = CommandValidator.optInt(params, "jitter", 0, 200)
+                    } else {
+                        val req = CommandValidator.parseClick(params)
+                        x = req.x
+                        y = req.y
+                        button = req.button
+                        clicks = req.clicks
+                        durationMs = req.durationMs
+                        human = req.human
+                        jitter = req.jitter
+                    }
                     val ok = GestureEngine.click(
                         service = acc,
-                        x = req.x,
-                        y = req.y,
-                        button = req.button,
-                        clicks = req.clicks,
-                        durationMs = req.durationMs,
+                        x = x,
+                        y = y,
+                        button = button,
+                        clicks = clicks,
+                        durationMs = durationMs,
                         screenWidth = screen.width,
                         screenHeight = screen.height,
-                        human = req.human,
-                        jitter = req.jitter,
+                        human = human,
+                        jitter = jitter,
                     )
+                    val obs = maybeBuildObservationJson(params)
                     buildJsonObject {
                         put("dispatched", ok)
-                        put("x", req.x)
-                        put("y", req.y)
-                        put("button", req.button)
-                        put("clicks", req.clicks)
+                        put("x", x)
+                        put("y", y)
+                        put("button", button)
+                        put("clicks", clicks)
+                        matchedLabel?.let { put("matched", it) }
+                        obs?.let { put("observation", it) }
                     }
                 }
 
@@ -633,7 +1125,13 @@ class PilotForegroundService : Service() {
                     val req = CommandValidator.parseMove(params)
                     val acc = requireAccessibility()
                     val (ok, tx, ty) = executeMove(acc, req.x, req.y, req.waypoints)
-                    buildJsonObject { put("dispatched", ok); put("x", tx); put("y", ty) }
+                    val obs = maybeBuildObservationJson(params)
+                    buildJsonObject {
+                        put("dispatched", ok)
+                        put("x", tx)
+                        put("y", ty)
+                        obs?.let { put("observation", it) }
+                    }
                 }
 
                 "scroll" -> {
@@ -653,7 +1151,11 @@ class PilotForegroundService : Service() {
                         screenHeight = screen.height,
                         human = req.human,
                     )
-                    buildJsonObject { put("dispatched", ok) }
+                    val obs = maybeBuildObservationJson(params)
+                    buildJsonObject {
+                        put("dispatched", ok)
+                        obs?.let { put("observation", it) }
+                    }
                 }
 
                 "swipe" -> {
@@ -675,7 +1177,11 @@ class PilotForegroundService : Service() {
                         holdStartMs = req.holdStartMs,
                         holdEndMs = req.holdEndMs,
                     )
-                    buildJsonObject { put("dispatched", ok) }
+                    val obs = maybeBuildObservationJson(params)
+                    buildJsonObject {
+                        put("dispatched", ok)
+                        obs?.let { put("observation", it) }
+                    }
                 }
 
                 "pinch" -> {
@@ -886,6 +1392,19 @@ class PilotForegroundService : Service() {
                 }
 
                 "type" -> {
+                    val sel = SuperfastSupport.optSelector(params)
+                    if (sel != null) {
+                        val acc = requireAccessibility()
+                        val screen = ScreenCaptureManager.getScreenInfo(this)
+                        when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
+                            is SelectorResolveResult.Matched -> {
+                                GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
+                                delay(80L)
+                            }
+                            is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
+                            is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                        }
+                    }
                     val req = CommandValidator.parseType(params)
                     val (ok, method) = executeType(
                         text = req.text,
@@ -895,22 +1414,40 @@ class PilotForegroundService : Service() {
                         delayMs = req.delayMs,
                         human = req.human,
                     )
+                    val returnObs = CommandValidator.optBoolean(params, "returnObserve", false)
                     buildJsonObject {
                         put("typed", ok)
                         put("length", req.text.length)
                         put("mode", req.mode)
                         put("method", method)
+                        if (returnObs) {
+                            PilotAccessibilityService.instance?.let { acc ->
+                                val els = acc.dumpUiTree(false)
+                                val (cArr, rMap) = SuperfastSupport.buildCompactElementsJson(els, 200)
+                                lastObservedRefs = rMap
+                                put(
+                                    "observation",
+                                    buildJsonObject {
+                                        put("activePackage", acc.getCurrentPackage() ?: "")
+                                        put("elements", cArr)
+                                        put("hash", SuperfastSupport.computeObservationHash(acc.getCurrentPackage() ?: "", els))
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
 
                 "key" -> {
                     val req = CommandValidator.parseKey(params)
                     val ok = executeKey(req)
+                    val obs = maybeBuildObservationJson(params)
                     buildJsonObject {
                         put("performed", ok)
                         put("key", req.canonical)
                         put("action", req.action)
                         put("repeat", req.repeat)
+                        obs?.let { put("observation", it) }
                     }
                 }
 
@@ -932,7 +1469,11 @@ class PilotForegroundService : Service() {
                     } catch (e: ActivityNotFoundException) {
                         throw IllegalArgumentException("Target activity not found: ${req.component ?: req.packageName}", e)
                     }
-                    buildJsonObject { put("launched", req.component ?: req.packageName ?: "") }
+                    val obs = maybeBuildObservationJson(params)
+                    buildJsonObject {
+                        put("launched", req.component ?: req.packageName ?: "")
+                        obs?.let { put("observation", it) }
+                    }
                 }
 
                 "open_url" -> {
@@ -946,7 +1487,11 @@ class PilotForegroundService : Service() {
                     } catch (e: ActivityNotFoundException) {
                         throw IllegalArgumentException("No app available to open URL: $url", e)
                     }
-                    buildJsonObject { put("opened", url) }
+                    val obs = maybeBuildObservationJson(params)
+                    buildJsonObject {
+                        put("opened", url)
+                        obs?.let { put("observation", it) }
+                    }
                 }
 
                 "clipboard" -> {
@@ -1063,29 +1608,29 @@ class PilotForegroundService : Service() {
                 throw PausedByUserException()
             }
             SafetyGate.recordLog(command, true)
+            if (actionId != null && command != "action_status") {
+                actionIdCache.put(CachedActionRecord(actionId = actionId, status = "executed", data = data))
+            }
             wsClient.sendCommandResponse(id = id, ok = true, data = data)
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            val code = when (t) {
-                is PausedByUserException -> ErrorCodes.ERR_PAUSED_BY_USER
-                is AccessibilityDisabledException -> ErrorCodes.ERR_ACCESSIBILITY_DISABLED
-                is MediaProjectionRequiredException -> ErrorCodes.ERR_MEDIA_PROJECTION_REQUIRED
-                is AudioBlockedException -> ErrorCodes.ERR_AUDIO_BLOCKED_BY_APP
-                is StoragePermissionException -> ErrorCodes.ERR_STORAGE_PERMISSION
-                is UserDeniedException -> ErrorCodes.ERR_USER_DENIED
-                is UnsupportedOperationException -> ErrorCodes.ERR_UNSUPPORTED
-                is SerializationException,
-                is IllegalArgumentException,
-                is FileNotFoundException,
-                is SecurityException,
-                -> ErrorCodes.ERR_INVALID_PAYLOAD
-                else -> ErrorCodes.ERR_INTERNAL
+            val code = mapErrorCode(t)
+            val errMsg = t.message ?: "Command failed"
+            if (actionId != null && command != "action_status" && code != ErrorCodes.ERR_PAUSED_BY_USER && code != ErrorCodes.ERR_TIMEOUT) {
+                actionIdCache.put(
+                    CachedActionRecord(
+                        actionId = actionId,
+                        status = "failed",
+                        errorCode = code,
+                        errorMessage = errMsg,
+                    ),
+                )
             }
             SafetyGate.recordLog("$command ($code)", false)
             wsClient.sendCommandResponse(
                 id = id,
                 ok = false,
-                error = CmdErrorDto(code, t.message ?: "Command failed"),
+                error = CmdErrorDto(code, errMsg),
             )
         }
     }
@@ -1274,6 +1819,49 @@ class PilotForegroundService : Service() {
         return PilotAccessibilityService.instance ?: throw AccessibilityDisabledException()
     }
 
+    private fun mapErrorCode(t: Throwable): String = when (t) {
+        is PausedByUserException -> ErrorCodes.ERR_PAUSED_BY_USER
+        is AmbiguousTargetException -> ErrorCodes.ERR_AMBIGUOUS_TARGET
+        is TargetNotFoundException -> ErrorCodes.ERR_TARGET_NOT_FOUND
+        is TimeoutStepException -> ErrorCodes.ERR_TIMEOUT
+        is AccessibilityDisabledException -> ErrorCodes.ERR_ACCESSIBILITY_DISABLED
+        is MediaProjectionRequiredException -> ErrorCodes.ERR_MEDIA_PROJECTION_REQUIRED
+        is AudioBlockedException -> ErrorCodes.ERR_AUDIO_BLOCKED_BY_APP
+        is StoragePermissionException -> ErrorCodes.ERR_STORAGE_PERMISSION
+        is UserDeniedException -> ErrorCodes.ERR_USER_DENIED
+        is UnsupportedOperationException -> ErrorCodes.ERR_UNSUPPORTED
+        is SerializationException,
+        is IllegalArgumentException,
+        is FileNotFoundException,
+        is SecurityException,
+        -> ErrorCodes.ERR_INVALID_PAYLOAD
+        else -> ErrorCodes.ERR_INTERNAL
+    }
+
+    private suspend fun maybeBuildObservationJson(params: JsonObject): JsonObject? {
+        val want = CommandValidator.optBoolean(params, "returnObserve", false) ||
+            CommandValidator.optBoolean(params, "observeDiff", false)
+        if (!want) return null
+        val acc = PilotAccessibilityService.instance ?: return null
+        val settleMs = CommandValidator.optInt(params, "settleMs", 0, 2000) ?: 0
+        if (settleMs > 0 && !SafetyGate.awaitDelayUnlessPaused(settleMs.toLong())) {
+            throw PausedByUserException()
+        }
+        val els = acc.dumpUiTree(false)
+        val activePkg = acc.getCurrentPackage() ?: ""
+        val (cArr, rMap) = SuperfastSupport.buildCompactElementsJson(els, 200)
+        lastObservedRefs = rMap
+        return buildJsonObject {
+            put("activePackage", activePkg)
+            put("elementCount", cArr.size)
+            put("elements", cArr)
+            put("hash", SuperfastSupport.computeObservationHash(activePkg, els))
+        }
+    }
+
     private class AccessibilityDisabledException : IllegalStateException("AccessibilityService is not enabled.")
     private class UserDeniedException(message: String) : SecurityException(message)
+    private class AmbiguousTargetException(message: String) : IllegalStateException(message)
+    private class TargetNotFoundException(message: String) : IllegalStateException(message)
+    private class TimeoutStepException(message: String) : IllegalStateException(message)
 }

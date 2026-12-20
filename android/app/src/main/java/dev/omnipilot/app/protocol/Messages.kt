@@ -20,6 +20,7 @@ object ErrorCodes {
     const val ERR_AUTH_FAILED = "ERR_AUTH_FAILED"
     const val ERR_DEVICE_OFFLINE = "ERR_DEVICE_OFFLINE"
     const val ERR_TARGET_NOT_FOUND = "ERR_TARGET_NOT_FOUND"
+    const val ERR_AMBIGUOUS_TARGET = "ERR_AMBIGUOUS_TARGET"
     const val ERR_PAUSED_BY_USER = "ERR_PAUSED_BY_USER"
     const val ERR_USER_DENIED = "ERR_USER_DENIED"
     const val ERR_ACCESSIBILITY_DISABLED = "ERR_ACCESSIBILITY_DISABLED"
@@ -29,6 +30,7 @@ object ErrorCodes {
     const val ERR_INVALID_PAYLOAD = "ERR_INVALID_PAYLOAD"
     const val ERR_UNKNOWN_COMMAND = "ERR_UNKNOWN_COMMAND"
     const val ERR_UNSUPPORTED = "ERR_UNSUPPORTED"
+    const val ERR_TIMEOUT = "ERR_TIMEOUT"
     const val ERR_INTERNAL = "ERR_INTERNAL"
 }
 
@@ -56,6 +58,11 @@ object Capabilities {
         "clipboard",
         "files",
         "audio",
+        "observe",
+        "wait_for",
+        "workflow",
+        "action_status",
+        "screen_keep_awake",
     )
 
     fun android(imeActive: Boolean = false): List<String> {

@@ -16,8 +16,10 @@ OmniPilot for Android (`minSdk = 26` / Android 8.0, `targetSdk = 35` / Android 1
 | **Internal Audio (`audio --source internal`)** | `MediaProjection` + `RECORD_AUDIO` (`AudioPlaybackCapture`) |
 | **Microphone Audio (`audio --source mic`)** | `RECORD_AUDIO` |
 | **Files (`files ls/read/write/mkdir`)** | `github`: `MANAGE_EXTERNAL_STORAGE`; `play`: SAF folder picker |
+| **Fast Loop (`observe`, `wait_for`, `workflow`, `action_status`)** | `AccessibilityService` (`uiEventSeq` drives event-aware `wait_for`, clickable ancestor climbing for semantic selectors, `actionId` LRU+TTL cache) |
+| **Keep-Awake Lease (`screen-keep-awake`)** | `WAKE_LOCK` (`KeepAwakeManager`: reversible lease capped at `15` min; never modifies `SCREEN_OFF_TIMEOUT` or bypasses lockscreen; released on pause/disconnect) |
 
-Desktop/browser-only commands (`windows`, `browser`, `shell`) return `ERR_UNSUPPORTED` on Android. `screenshot --method` accepts `auto`, `accessibility`, or `projection` (rejecting `desktop`, `browser`, and `webview` with `ERR_INVALID_PAYLOAD`). `open-url` enforces `http://` and `https://` URLs and launches via `Intent.ACTION_VIEW`.
+Desktop/browser-only commands (`windows`, `browser`, `shell`) return `ERR_UNSUPPORTED` on Android. `screenshot` supports `--max-width`, `--quality`, `--format jpeg`, `--crop`, `--frames`, `--interval-ms`, and `--contact-sheet` (numbered grid bitmap); `--method` accepts `auto`, `accessibility`, or `projection` (rejecting `desktop`, `browser`, and `webview` with `ERR_INVALID_PAYLOAD`). `open-url` enforces `http://` and `https://` URLs and launches via `Intent.ACTION_VIEW`.
 
 ---
 

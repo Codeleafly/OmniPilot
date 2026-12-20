@@ -62,6 +62,11 @@ export const DEVICE_COMMANDS = new Set([
   'browser',
   'shell',
   'device_info',
+  'observe',
+  'workflow',
+  'wait_for',
+  'action_status',
+  'screen_keep_awake',
 ]);
 
 export const MODIFIER_KEYS = new Set([
@@ -189,10 +194,35 @@ export const SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right']);
 export const TYPE_MODES = new Set(['auto', 'paste', 'step']);
 export const COMBO_STEP_TYPES = new Set(['tap', 'click', 'move', 'scroll', 'swipe', 'multi_tap', 'wait', 'key', 'joystick', 'type']);
 export const SCREENSHOT_METHODS = new Set(['auto', 'accessibility', 'projection', 'desktop', 'browser']);
+export const SCREENSHOT_FORMATS = new Set(['png', 'jpeg']);
+export const OBSERVE_SCREENSHOT_MODES = new Set(['none', 'thumb', 'full']);
+export const OBSERVE_FORMATS = new Set(['json', 'text']);
+export const SPEED_TIERS = new Set(['fast', 'normal', 'human']);
+export const SCREEN_KEEP_AWAKE_ACTIONS = new Set(['on', 'off', 'status']);
+export const WORKFLOW_STEP_TYPES = new Set([
+  'launch',
+  'observe',
+  'tap_selector',
+  'type_selector',
+  'tap',
+  'type',
+  'key',
+  'hotkey',
+  'swipe',
+  'scroll',
+  'wait_for',
+  'wait_ms',
+  'screenshot',
+  'open_url',
+  'clipboard',
+  'capture_series',
+]);
 export const BROWSER_ACTIONS = new Set(['tabs', 'new-tab', 'close-tab', 'back', 'forward', 'reload', 'eval']);
 export const AUDIO_SOURCES = new Set(['internal', 'mic']);
 export const MAX_BINARY_META_BYTES = 1024 * 1024;
 export const MAX_COMBO_STEPS = 50;
+export const MAX_WORKFLOW_STEPS = 50;
+export const MAX_OBSERVE_ELEMENTS = 500;
 export const MAX_GESTURE_SEGMENTS = 20;
 export const MAX_GESTURE_DURATION_MS = 60_000;
 
@@ -383,6 +413,12 @@ function assertValidUrl(rawUrl, fieldName = 'url') {
 
 function assertHumanJitter(params, prefix = '') {
   assertOptionalBoolean(params.human, `${prefix}human`);
+  if (params.returnObserve !== undefined) assertOptionalBoolean(params.returnObserve, `${prefix}returnObserve`);
+  if (params.observeDiff !== undefined) assertOptionalBoolean(params.observeDiff, `${prefix}observeDiff`);
+  if (params.settleMs !== undefined) assertInt(params.settleMs, `${prefix}settleMs`, 0, 5000);
+  if (params.speed !== undefined && (typeof params.speed !== 'string' || !SPEED_TIERS.has(params.speed))) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid ${prefix}speed "${params.speed}". Allowed: fast, normal, human.`);
+  }
   if (params.jitter !== undefined) {
     assertInt(params.jitter, `${prefix}jitter`, 0, 200);
   }
@@ -444,11 +480,113 @@ function validateStrokeSpec(stroke, label, { allowContinuations = false, prevCon
   return startMs + durationMs;
 }
 
+function assertActionId(val, prefix = '') {
+  if (val === undefined) return;
+  if (typeof val !== 'string' || val.trim().length === 0 || val.length > 128) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}actionId must be a non-empty string (<= 128 chars).`);
+  }
+}
+
+export function validateSelector(selector, prefix = '') {
+  if (!isPlainObject(selector)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}selector must be an object.`);
+  }
+  const stringFields = ['text', 'contentDesc', 'resourceId', 'className', 'ref'];
+  let fieldCount = 0;
+  for (const field of stringFields) {
+    const v = selector[field];
+    if (v !== undefined) {
+      if (typeof v !== 'string' || v.trim().length === 0) {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}selector.${field} must be a non-empty string.`);
+      }
+      fieldCount += 1;
+    }
+  }
+  if (fieldCount === 0) {
+    throw new ProtocolError(
+      ERROR_CODES.ERR_INVALID_PAYLOAD,
+      `${prefix}selector requires at least one of: text, contentDesc, resourceId, className, ref.`,
+    );
+  }
+  if (selector.nth !== undefined) {
+    assertInt(selector.nth, `${prefix}selector.nth`, 0, 1000);
+  }
+  assertOptionalBoolean(selector.contains, `${prefix}selector.contains`);
+}
+
+function validateWaitForParams(params, prefix = '') {
+  const stringFields = [
+    'text',
+    'textContains',
+    'textGone',
+    'contentDesc',
+    'contentDescContains',
+    'contentDescGone',
+    'resourceId',
+    'packageName',
+    'className',
+  ];
+  let condCount = 0;
+  for (const field of stringFields) {
+    const v = params[field];
+    if (v !== undefined) {
+      if (typeof v !== 'string' || v.trim().length === 0) {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}${field} must be a non-empty string.`);
+      }
+      condCount += 1;
+    }
+  }
+  if (condCount === 0) {
+    throw new ProtocolError(
+      ERROR_CODES.ERR_INVALID_PAYLOAD,
+      `${prefix}wait_for requires at least one condition (text, textContains, textGone, contentDesc, contentDescContains, contentDescGone, resourceId, packageName, or className).`,
+    );
+  }
+  if (params.timeoutMs !== undefined) {
+    assertInt(params.timeoutMs, `${prefix}timeoutMs`, 100, 300_000);
+  }
+}
+
+function validateScreenshotOptions(params, prefix = '') {
+  const method = params.method ?? 'auto';
+  if (!SCREENSHOT_METHODS.has(method)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid ${prefix}screenshot method: ${method}`);
+  }
+  assertOptionalBoolean(params.includeUi, `${prefix}includeUi`);
+  if (params.maxWidth !== undefined) assertInt(params.maxWidth, `${prefix}maxWidth`, 64, 4096);
+  if (params.quality !== undefined) assertInt(params.quality, `${prefix}quality`, 1, 100);
+  if (params.format !== undefined && (typeof params.format !== 'string' || !SCREENSHOT_FORMATS.has(params.format))) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid ${prefix}format "${params.format}". Allowed: png, jpeg.`);
+  }
+  if (params.crop !== undefined) {
+    if (!isPlainObject(params.crop)) {
+      throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}crop must be an object {x, y, w, h}.`);
+    }
+    assertInt(params.crop.x, `${prefix}crop.x`, 0, 100_000);
+    assertInt(params.crop.y, `${prefix}crop.y`, 0, 100_000);
+    assertInt(params.crop.w, `${prefix}crop.w`, 1, 100_000);
+    assertInt(params.crop.h, `${prefix}crop.h`, 1, 100_000);
+  }
+  if (params.frames !== undefined) assertInt(params.frames, `${prefix}frames`, 1, 12);
+  if (params.intervalMs !== undefined) assertInt(params.intervalMs, `${prefix}intervalMs`, 50, 5000);
+  assertOptionalBoolean(params.contactSheet, `${prefix}contactSheet`);
+}
+
 function validateTapParams(params, prefix = '') {
-  assertInt(params.x, `${prefix}x`, 0, 100_000);
-  assertInt(params.y, `${prefix}y`, 0, 100_000);
+  const hasXY = params.x !== undefined || params.y !== undefined;
+  const hasSelector = params.selector !== undefined;
+  if (hasXY && hasSelector) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}tap accepts either (x, y) or selector, not both.`);
+  }
+  if (hasSelector) {
+    validateSelector(params.selector, prefix);
+  } else {
+    assertInt(params.x, `${prefix}x`, 0, 100_000);
+    assertInt(params.y, `${prefix}y`, 0, 100_000);
+  }
   if (params.durationMs !== undefined) assertInt(params.durationMs, `${prefix}durationMs`, 1, MAX_GESTURE_DURATION_MS);
   assertHumanJitter(params, prefix);
+  assertActionId(params.actionId, prefix);
 }
 
 function validateClickParams(params, prefix = '') {
@@ -629,6 +767,10 @@ function validateTypeParams(params, prefix = '') {
   if (typeof params.text !== 'string') {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix ? `${prefix}text` : '"text"'} must be a string.`);
   }
+  if (params.selector !== undefined) {
+    validateSelector(params.selector, prefix);
+  }
+  assertActionId(params.actionId, prefix);
   assertOptionalBoolean(params.clear, `${prefix}clear`);
   assertOptionalBoolean(params.submit, `${prefix}submit`);
   if (params.mode !== undefined && (typeof params.mode !== 'string' || !TYPE_MODES.has(params.mode))) {
@@ -665,11 +807,136 @@ export function validateCommandParams(command, params = {}) {
 
   switch (command) {
     case 'screenshot': {
-      const method = params.method ?? 'auto';
-      if (!SCREENSHOT_METHODS.has(method)) {
-        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid screenshot method: ${method}`);
+      validateScreenshotOptions(params);
+      break;
+    }
+    case 'observe': {
+      assertOptionalBoolean(params.compact, 'compact');
+      assertOptionalBoolean(params.diff, 'diff');
+      assertOptionalBoolean(params.interactiveOnly, 'interactiveOnly');
+      assertOptionalBoolean(params.includeAll, 'includeAll');
+      if (params.format !== undefined && (typeof params.format !== 'string' || !OBSERVE_FORMATS.has(params.format))) {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid observe format "${params.format}". Allowed: json, text.`);
       }
-      assertOptionalBoolean(params.includeUi, 'includeUi');
+      if (params.screenshot !== undefined && (typeof params.screenshot !== 'string' || !OBSERVE_SCREENSHOT_MODES.has(params.screenshot))) {
+        throw new ProtocolError(
+          ERROR_CODES.ERR_INVALID_PAYLOAD,
+          `Invalid observe screenshot mode "${params.screenshot}". Allowed: none, thumb, full.`,
+        );
+      }
+      if (params.maxElements !== undefined) {
+        assertInt(params.maxElements, 'maxElements', 1, MAX_OBSERVE_ELEMENTS);
+      }
+      break;
+    }
+    case 'wait_for': {
+      validateWaitForParams(params);
+      break;
+    }
+    case 'action_status': {
+      if (typeof params.actionId !== 'string' || params.actionId.trim().length === 0 || params.actionId.length > 128) {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'action_status requires non-empty "actionId".');
+      }
+      break;
+    }
+    case 'screen_keep_awake': {
+      if (typeof params.action !== 'string' || !SCREEN_KEEP_AWAKE_ACTIONS.has(params.action)) {
+        throw new ProtocolError(
+          ERROR_CODES.ERR_INVALID_PAYLOAD,
+          `screen_keep_awake action must be one of: ${Array.from(SCREEN_KEEP_AWAKE_ACTIONS).join(', ')}.`,
+        );
+      }
+      if (params.timeoutMin !== undefined) {
+        assertInt(params.timeoutMin, 'timeoutMin', 1, 120);
+      }
+      break;
+    }
+    case 'workflow': {
+      if (!Array.isArray(params.steps) || params.steps.length === 0 || params.steps.length > MAX_WORKFLOW_STEPS) {
+        throw new ProtocolError(
+          ERROR_CODES.ERR_INVALID_PAYLOAD,
+          `workflow "steps" must be an array of 1..${MAX_WORKFLOW_STEPS} steps.`,
+        );
+      }
+      assertOptionalBoolean(params.stopOnError, 'stopOnError');
+      assertOptionalBoolean(params.finalObserve, 'finalObserve');
+      if (params.keepScreenOnMinutes !== undefined) {
+        assertInt(params.keepScreenOnMinutes, 'keepScreenOnMinutes', 0, 120);
+      }
+      assertActionId(params.actionId);
+      for (const [idx, step] of params.steps.entries()) {
+        if (!isPlainObject(step) || typeof step.type !== 'string' || !WORKFLOW_STEP_TYPES.has(step.type)) {
+          throw new ProtocolError(
+            ERROR_CODES.ERR_INVALID_PAYLOAD,
+            `workflow steps[${idx}].type must be one of: ${Array.from(WORKFLOW_STEP_TYPES).join(', ')}`,
+          );
+        }
+        const prefix = `steps[${idx}].`;
+        assertActionId(step.actionId, prefix);
+        switch (step.type) {
+          case 'launch': {
+            const hasPkg = typeof step.packageName === 'string' && step.packageName.trim().length > 0;
+            const hasComp = typeof step.component === 'string' && step.component.trim().length > 0;
+            const hasApp = typeof step.app === 'string' && step.app.trim().length > 0;
+            if (!hasPkg && !hasComp && !hasApp) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}launch requires packageName, component, or app.`);
+            }
+            break;
+          }
+          case 'observe':
+            assertOptionalBoolean(step.compact, `${prefix}compact`);
+            assertOptionalBoolean(step.diff, `${prefix}diff`);
+            assertOptionalBoolean(step.interactiveOnly, `${prefix}interactiveOnly`);
+            if (step.maxElements !== undefined) assertInt(step.maxElements, `${prefix}maxElements`, 1, MAX_OBSERVE_ELEMENTS);
+            break;
+          case 'tap_selector':
+            validateSelector(step.selector, prefix);
+            if (step.durationMs !== undefined) assertInt(step.durationMs, `${prefix}durationMs`, 1, MAX_GESTURE_DURATION_MS);
+            assertHumanJitter(step, prefix);
+            break;
+          case 'type_selector':
+            validateSelector(step.selector, prefix);
+            validateTypeParams(step, prefix);
+            break;
+          case 'tap':
+            validateTapParams(step, prefix);
+            break;
+          case 'type':
+            validateTypeParams(step, prefix);
+            break;
+          case 'key':
+          case 'hotkey':
+            validateKeyParams(step, prefix);
+            break;
+          case 'swipe':
+            validateSwipeParams(step, prefix);
+            break;
+          case 'scroll':
+            validateScrollParams(step, prefix);
+            break;
+          case 'wait_for':
+            validateWaitForParams(step, prefix);
+            break;
+          case 'wait_ms':
+            assertInt(step.durationMs, `${prefix}durationMs`, 1, 60_000);
+            break;
+          case 'screenshot':
+          case 'capture_series':
+            validateScreenshotOptions(step, prefix);
+            break;
+          case 'open_url':
+            assertValidUrl(step.url, `${prefix}url`);
+            break;
+          case 'clipboard':
+            if (step.action !== 'get' && step.action !== 'set') {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}clipboard action must be "get" or "set".`);
+            }
+            if (step.action === 'set' && typeof step.text !== 'string') {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}clipboard set requires string "text".`);
+            }
+            break;
+        }
+      }
       break;
     }
     case 'ui_tree': {
@@ -1094,8 +1361,18 @@ export function validateIpcRequest(req) {
   if (req.target !== undefined && req.target !== null && typeof req.target !== 'string') {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'IPC request "target" must be a string.');
   }
-  if (req.action !== 'daemon.status' && req.action !== 'daemon.stop' && req.action !== 'daemon.devices' && req.action !== 'daemon.pair') {
+  if (
+    req.action !== 'daemon.status' &&
+    req.action !== 'daemon.stop' &&
+    req.action !== 'daemon.devices' &&
+    req.action !== 'daemon.pair' &&
+    req.action !== 'daemon.action_status' &&
+    req.action !== 'daemon.observe_cache'
+  ) {
     validateCommandParams(req.action, req.params ?? {});
+  }
+  if (req.actionId !== undefined && (typeof req.actionId !== 'string' || req.actionId.trim().length === 0 || req.actionId.length > 128)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'IPC request "actionId" must be a non-empty string (<= 128 chars).');
   }
   return req;
 }

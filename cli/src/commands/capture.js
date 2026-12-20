@@ -5,7 +5,7 @@ import {
   DEFAULT_SCREENSHOT_DIR,
   resolveOutDir,
 } from '../config.js';
-import { AUDIO_SOURCES, ERROR_CODES, ProtocolError, SCREENSHOT_METHODS } from '../protocol/schema.js';
+import { AUDIO_SOURCES, ERROR_CODES, ProtocolError, SCREENSHOT_FORMATS, SCREENSHOT_METHODS } from '../protocol/schema.js';
 import {
   dispatchDeviceCommand,
   formatTimestampSlug,
@@ -18,7 +18,8 @@ import {
 
 export const SCREENSHOT_HELP = `Usage: omnipilot screenshot [options]
 
-Capture device screen PNG and paired UI coordinate map.
+Capture device screen PNG (or scaled JPEG / crop / frame series) and paired UI coordinate map.
+Default behavior (no new flags) produces the exact v1.0.0 full-resolution PNG + paired JSON.
 
 Options:
   --target <id|platform|name>                 Target device when multiple are connected
@@ -26,6 +27,13 @@ Options:
   --name <prefix>                             Base filename without extension
   --no-ui                                     Skip UI hierarchy dump
   --method <auto|accessibility|projection|desktop|browser>  Capture backend (default: auto)
+  --max-width <64..4096>                      Optional downscaled width (agent-side)
+  --quality <1..100>                          Optional JPEG quality (default: 80 when format=jpeg)
+  --format <png|jpeg>                         Image format (default: png)
+  --crop <x,y,w,h>                            Optional capture region in device pixels
+  --frames <1..12>                            Capture frame series for games/motion
+  --interval-ms <50..5000>                    Interval between frames in ms (default: 200)
+  --contact-sheet                             Stitch frame series into a single numbered grid image
   --timeout <ms>                              Command timeout in ms (default: 15000)
   --json                                      Print machine-readable JSON output
   -h, --help                                  Show this help message
@@ -67,6 +75,13 @@ export async function runScreenshotCommand(args) {
     name: { type: 'string' },
     'no-ui': { type: 'boolean', default: false },
     method: { type: 'string', default: 'auto' },
+    'max-width': { type: 'string' },
+    quality: { type: 'string' },
+    format: { type: 'string' },
+    crop: { type: 'string' },
+    frames: { type: 'string' },
+    'interval-ms': { type: 'string' },
+    'contact-sheet': { type: 'boolean', default: false },
   });
 
   if (values.help) {
@@ -77,15 +92,47 @@ export async function runScreenshotCommand(args) {
   if (!SCREENSHOT_METHODS.has(values.method)) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --method "${values.method}".`);
   }
+  if (values.format !== undefined && !SCREENSHOT_FORMATS.has(values.format)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --format "${values.format}". Use png or jpeg.`);
+  }
 
-  const timeoutMs = parseTimeoutMs(values.timeout);
+  const params = {
+    includeUi: !values['no-ui'],
+    method: values.method,
+  };
+  if (values['max-width'] !== undefined) {
+    params.maxWidth = parseIntOpt(values['max-width'], 'max-width', { min: 64, max: 4096 });
+  }
+  if (values.quality !== undefined) {
+    params.quality = parseIntOpt(values.quality, 'quality', { min: 1, max: 100 });
+  }
+  if (values.format !== undefined) {
+    params.format = values.format;
+  }
+  if (values.crop !== undefined) {
+    const parts = String(values.crop).split(',');
+    if (parts.length !== 4) {
+      throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Flag --crop must be "x,y,w,h", got "${values.crop}".`);
+    }
+    params.crop = {
+      x: parseIntOpt(parts[0], 'crop.x', { min: 0, max: 100_000, required: true }),
+      y: parseIntOpt(parts[1], 'crop.y', { min: 0, max: 100_000, required: true }),
+      w: parseIntOpt(parts[2], 'crop.w', { min: 1, max: 100_000, required: true }),
+      h: parseIntOpt(parts[3], 'crop.h', { min: 1, max: 100_000, required: true }),
+    };
+  }
+  const frameCount = values.frames !== undefined ? parseIntOpt(values.frames, 'frames', { min: 1, max: 12 }) : 1;
+  const intervalMs = values['interval-ms'] !== undefined ? parseIntOpt(values['interval-ms'], 'interval-ms', { min: 50, max: 5000 }) : 200;
+  if (values.frames !== undefined) params.frames = frameCount;
+  if (values['interval-ms'] !== undefined) params.intervalMs = intervalMs;
+  if (values['contact-sheet']) params.contactSheet = true;
+
+  const autoTimeout = Math.max(15_000, frameCount * (intervalMs + 1500));
+  const timeoutMs = parseTimeoutMs(values.timeout, autoTimeout);
   const res = await dispatchDeviceCommand({
     action: 'screenshot',
     target: values.target,
-    params: {
-      includeUi: !values['no-ui'],
-      method: values.method,
-    },
+    params,
     timeoutMs,
   });
 
@@ -97,10 +144,25 @@ export async function runScreenshotCommand(args) {
   await fs.mkdir(outDir, { recursive: true });
 
   const baseName = values.name !== undefined ? sanitizeBaseName(values.name) : `shot_${formatTimestampSlug()}`;
-  const pngName = `${baseName}.png`;
+  const actualFormat = res.data?.captureTransform?.format || res.data?.format || values.format || (res.binaryMeta?.mime === 'image/jpeg' ? 'jpeg' : 'png');
+  const ext = actualFormat === 'jpeg' ? 'jpg' : 'png';
+  const imgName = `${baseName}.${ext}`;
   const jsonName = `${baseName}.json`;
-  const pngPath = path.join(outDir, pngName);
+  const imgPath = path.join(outDir, imgName);
   const jsonPath = path.join(outDir, jsonName);
+
+  const framePaths = [];
+  if (frameCount > 1 && Array.isArray(res.data?.frames) && res.data.frames.length > 0 && !res.data.contactSheet) {
+    for (let i = 0; i < res.data.frames.length; i++) {
+      const f = res.data.frames[i];
+      if (typeof f?.base64 === 'string' && f.base64.length > 0) {
+        const fExt = f.format === 'jpeg' ? 'jpg' : ext;
+        const fp = path.join(outDir, `${baseName}_f${i + 1}.${fExt}`);
+        await fs.writeFile(fp, Buffer.from(f.base64, 'base64'));
+        framePaths.push(fp);
+      }
+    }
+  }
 
   const elements = Array.isArray(res.data?.elements) ? res.data.elements : [];
   const uiPayload = {
@@ -108,30 +170,41 @@ export async function runScreenshotCommand(args) {
     screen: res.data?.screen || null,
     activePackage: res.data?.activePackage || null,
     activeWindow: res.data?.activeWindow || null,
-    screenshotFile: pngName,
+    screenshotFile: imgName,
     captureMethod: res.data?.captureMethod || values.method,
+    ...(res.data?.captureTransform ? { captureTransform: res.data.captureTransform } : {}),
+    ...(res.data?.contactSheet ? { contactSheet: true } : {}),
+    ...(framePaths.length > 0 ? { frameFiles: framePaths.map((p) => path.basename(p)) } : {}),
+    ...(res.data?.screenOn !== undefined ? { screenOn: res.data.screenOn } : {}),
+    ...(res.data?.keyguardLocked !== undefined ? { keyguardLocked: res.data.keyguardLocked } : {}),
+    ...(res.data?.keepAwake !== undefined ? { keepAwake: res.data.keepAwake } : {}),
     elementCount: elements.length,
     elements,
   };
 
-  await fs.writeFile(pngPath, res.binary);
+  await fs.writeFile(imgPath, res.binary);
   await fs.writeFile(jsonPath, `${JSON.stringify(uiPayload, null, 2)}\n`, 'utf8');
 
   printResult({
     json: values.json,
     data: {
-      screenshot_path: pngPath,
+      screenshot_path: imgPath,
       ui_json_path: jsonPath,
       element_count: elements.length,
       screen: uiPayload.screen,
       active_package: uiPayload.activePackage,
       active_window: uiPayload.activeWindow,
       capture_method: uiPayload.captureMethod,
+      ...(uiPayload.captureTransform ? { capture_transform: uiPayload.captureTransform } : {}),
+      ...(uiPayload.contactSheet ? { contact_sheet: true } : {}),
+      ...(framePaths.length > 0 ? { frame_paths: framePaths } : {}),
+      ...(res.data?.seriesFallback ? { series_fallback: true } : {}),
       bytes: res.binary.length,
     },
     lines: [
-      `Screenshot saved: ${pngPath} (${res.binary.length} bytes)`,
+      `Screenshot saved: ${imgPath} (${res.binary.length} bytes)`,
       `UI map saved:     ${jsonPath} (${elements.length} elements)`,
+      ...(framePaths.length > 0 ? [`Series frames:    ${framePaths.length} frame file(s) saved`] : []),
     ],
   });
 }

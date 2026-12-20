@@ -99,6 +99,7 @@ class PilotAccessibilityService : AccessibilityService() {
         if (!pkg.isNullOrBlank()) {
             _activePackage.value = pkg
         }
+        uiEventSeq.value = uiEventSeq.value + 1L
     }
 
     override fun onInterrupt() = Unit
@@ -120,6 +121,10 @@ class PilotAccessibilityService : AccessibilityService() {
     fun getCurrentPackage(): String? {
         return rootInActiveWindow?.packageName?.toString() ?: _activePackage.value
     }
+
+    fun getRootNode(): AccessibilityNodeInfo? = rootInActiveWindow
+
+    val uiEventSeq = MutableStateFlow(0L)
 
     fun focusNodeAt(x: Int, y: Int): Boolean {
         val root = rootInActiveWindow ?: return false

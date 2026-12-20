@@ -12,6 +12,12 @@ import {
 } from '../config.js';
 import { AuthManager } from '../auth/hmac.js';
 import {
+  ActionIdCache,
+  ObserveCache,
+  compactElements,
+  computeObservationHash,
+} from '../protocol/observe-utils.js';
+import {
   ERROR_CODES,
   ProtocolError,
   WS_MESSAGE_TYPES,
@@ -59,7 +65,46 @@ export class PilotWsServer extends EventEmitter {
     this.activeSessions = new Map();
     this.sessions = new Set();
     this.pendingCommands = new Map();
+    this.observeCache = new ObserveCache();
+    this.actionIdCache = new ActionIdCache();
     this.heartbeatTimer = null;
+  }
+
+  getActionStatus(actionId) {
+    if (!actionId) {
+      return { actionId: null, status: 'unknown' };
+    }
+    const cached = this.actionIdCache.get(actionId);
+    if (!cached) {
+      return { actionId, status: 'unknown' };
+    }
+    return {
+      actionId: cached.actionId,
+      status: cached.status,
+      result: cached.result,
+      error: cached.error,
+      timestamp: cached.timestamp,
+    };
+  }
+
+  getLatestObservation(target = null) {
+    const dev = this.getConnectedDevice(target);
+    if (!dev) return null;
+    return this.observeCache.latest(dev.deviceId);
+  }
+
+  clearObserveCache(target = null) {
+    if (!target) {
+      this.observeCache.clear();
+      return;
+    }
+    const dev = this.getConnectedDevice(target);
+    if (dev) this.observeCache.clear(dev.deviceId);
+  }
+
+  recordObservation(deviceId, snapshot) {
+    if (!deviceId || !snapshot) return;
+    this.observeCache.record(deviceId, snapshot);
   }
 
   async start() {
@@ -270,6 +315,19 @@ export class PilotWsServer extends EventEmitter {
   async sendCommand(command, params = {}, options = {}) {
     validateCommandParams(command, params);
 
+    const actionId = options.actionId || params.actionId || null;
+    if (actionId) {
+      const cached = this.actionIdCache.get(actionId);
+      if (cached) {
+        return {
+          ok: cached.status === 'executed',
+          data: cached.result ? { ...cached.result, deduplicated: true, actionId } : { deduplicated: true, actionId },
+          error: cached.error ?? null,
+          deduplicated: true,
+        };
+      }
+    }
+
     const resolved = this.#resolveTargetSession(options.target);
     if (!resolved.ok) {
       return { ok: false, error: resolved.error };
@@ -296,8 +354,39 @@ export class PilotWsServer extends EventEmitter {
       this.pendingCommands.set(id, {
         id,
         command,
+        actionId,
         session,
-        resolve,
+        resolve: (res) => {
+          if (actionId) {
+            this.actionIdCache.set(actionId, {
+              status: res.ok ? 'executed' : 'failed',
+              result: res.ok ? (res.data ?? null) : null,
+              error: res.ok ? null : (res.error ?? null),
+            });
+          }
+          if (res.ok && (command === 'observe' || command === 'ui_tree') && Array.isArray(res.data?.elements)) {
+            const compacted = compactElements(res.data.elements, {
+              compact: command === 'observe' ? (params.compact !== false) : false,
+              interactiveOnly: Boolean(params.interactiveOnly),
+              maxElements: params.maxElements || 200,
+            });
+            const hash = res.data.hash || computeObservationHash({
+              activePackage: res.data.activePackage,
+              activeWindow: res.data.activeWindow,
+              elements: compacted.elements,
+            });
+            this.observeCache.record(session.deviceId, {
+              timestamp: res.data.timestamp || new Date().toISOString(),
+              screen: res.data.screen || null,
+              activePackage: res.data.activePackage || null,
+              activeWindow: res.data.activeWindow || null,
+              elements: compacted.elements,
+              refMap: compacted.refMap,
+              hash,
+            });
+          }
+          resolve(res);
+        },
         timer,
         response: null,
         chunks: new Map(),

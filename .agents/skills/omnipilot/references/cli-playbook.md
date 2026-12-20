@@ -1,14 +1,14 @@
 # OmniPilot CLI Playbook for AI Agents
 
-All examples assume `--json` for deterministic machine parsing.
+Always pass `--json` in automated scripts for deterministic machine parsing.
 
-## 1. Multi-Device Setup & Inspection
+## 1. Daemon, Pairing & Multi-Device Inspection
 
 ```bash
 # Start background daemon (127.0.0.1:8765 by default)
 omnic serve --daemon --idle-timeout 3600 --json
 
-# Mint another single-use pairing URL (/?code=XXXX-XXXX)
+# Mint a single-use pairing URL (/?code=XXXX-XXXX)
 omnic pair --json
 
 # Inspect connected devices & capabilities
@@ -17,15 +17,39 @@ omnic status --json
 omnic device-info --target windows --json
 ```
 
-## 2. Capture & UI Inspection
+## 2. Fast Perception (Observe-First)
 
 ```bash
-# Paired PNG + UI JSON in ./screenshots_omniC/
-omnic screenshot --target android --out-dir ./screenshots_omniC --json
-omnic screenshot --target browser --json
-omnic screenshot --target windows --no-ui --name desktop_shot --json
+# Compact text snapshot (5x-10x fewer tokens than raw JSON bounds)
+omnic observe --compact --format text --target android
 
-# UI tree only (write to stdout or file)
+# Return only added/changed/removed elements vs last cached snapshot
+omnic observe --compact --diff --format text --target android
+
+# Interactive elements only + tiny JPEG thumbnail saved to disk
+omnic observe --interactive-only --screenshot thumb --target android --json
+
+# Stream NDJSON deltas whenever UI hash changes
+omnic observe --watch --interval-ms 250 --max-events 20 --format text --target android
+
+# Wait for condition without screenshot polling
+omnic wait-for --text-contains "Done" --timeout-ms 30000 --target android --json
+omnic wait-for --text-gone "Loading" --package com.example.app --timeout-ms 15000 --json
+```
+
+## 3. Screenshots & Audio (Visual / Game / Final Proof)
+
+```bash
+# Full PNG + paired UI JSON in ./screenshots_omniC/
+omnic screenshot --target android --out-dir ./screenshots_omniC --json
+
+# Fast downscaled JPEG crop
+omnic screenshot --max-width 540 --format jpeg --quality 75 --crop 0,200,1080,1400 --target android --json
+
+# Multi-frame motion capture stitched into a contact sheet
+omnic screenshot --frames 6 --interval-ms 200 --contact-sheet --target android --json
+
+# Raw UI tree dump
 omnic ui-tree --target browser --stdout
 omnic ui-tree --target android --include-all --json
 
@@ -33,47 +57,86 @@ omnic ui-tree --target android --include-all --json
 omnic audio --duration 5 --source internal --target windows --json
 ```
 
-## 3. Pointer, Touch, Keyboard & Gaming Recipes
+## 4. Act + Smart-Settle Observe (`--observe` / `--observe-diff`)
+
+All core mutating commands (`tap`, `click`, `long-press`, `type`, `key`, `hotkey`, `scroll`, `swipe`, `drag`, `launch`, `open-url`) support `--observe`, `--observe-diff`, `--settle-ms <ms>`, `--speed fast|normal|human`, and `--action-id <id>`:
 
 ```bash
-# Click / Tap
-omnic tap --x 540 --y 1200 --human --target android --json
-omnic click --x 420 --y 310 --button right --clicks 1 --target windows --json
+# Semantic selector tap + instant diff
+omnic tap --text "Send" --speed fast --observe-diff --action-id tap-send-1 --target android --json
 
-# Smooth pointer trajectory (Desktop & Browser Extension)
+# Focus target input, clear, type, submit, and return settled screen
+omnic type --into-desc "Message" --text "hello" --clear --submit --speed fast --observe --target android --json
+
+# Launch app / open URL and wait for initial UI settle
+omnic launch --package com.android.settings --speed fast --observe --target android --json
+omnic open-url --url "https://example.com" --speed fast --observe --target browser --json
+
+# Scroll / swipe / drag / hotkey + instant observe
+omnic scroll --direction down --amount 5 --speed fast --observe-diff --target browser --json
+omnic swipe --x1 540 --y1 1700 --x2 540 --y2 500 --duration 350 --observe-diff --target android --json
+omnic drag --x1 200 --y1 300 --x2 650 --y2 300 --duration 400 --observe --target windows --json
+omnic hotkey --keys CTRL+SHIFT+T --speed fast --observe --target browser --json
+
+# Timeout safety check (NEVER blind-retry unknown mutating actions)
+omnic action-status --action-id tap-send-1 --target android --json
+
+# Reversible keep-awake session lease
+omnic screen-keep-awake on --timeout-min 15 --target android --json
+omnic screen-keep-awake status --target android --json
+omnic screen-keep-awake off --target android --json
+```
+
+## 5. Multi-Step Workflows & Parameterized Macros
+
+Macros are saved in `~/.omnipilot/macros/<name>.json` with strict name sanitization (no path traversal) and `{{var}}` substitution:
+
+```bash
+# Run inline workflow
+omnic workflow --steps '[{"type":"launch","packageName":"com.android.settings"},{"type":"wait_for","textContains":"Network","timeoutMs":8000}]' --speed fast --json
+
+# Save a parameterized macro (does not execute)
+omnic workflow --save open_search --description "Search in current app" \
+  --steps '[{"type":"tap_selector","selector":{"contentDesc":"Search"}},{"type":"type","text":"{{query}}","submit":true}]' --json
+
+# List / replay / delete macros
+omnic workflow --list-macros --json
+omnic workflow --run open_search --var query=weather --speed fast --target android --json
+omnic workflow --delete-macro open_search --json
+```
+
+## 6. Gaming & Multi-Touch Recipes
+
+```bash
+# Smooth pointer trajectory (Desktop & Browser)
 omnic move --waypoints '[[100,200],[280,260],[460,340]]' --duration 400 --human --target browser --json
 
-# Scroll
-omnic scroll --x 600 --y 500 --direction down --amount 5 --human --target browser --json
+# Pinch / Rotate / Multi-Tap / Two-Finger Swipe
+omnic pinch --x 540 --y 1100 --scale 1.6 --human --target android --json
+omnic rotate --x 540 --y 1100 --angle 45 --radius 200 --human --target android --json
+omnic multi-tap --point 300,1500 --point 800,1500 --duration 60 --human --target android --json
+omnic two-finger-swipe --x1 540 --y1 1500 --x2 540 --y2 700 --spacing 160 --human --target android --json
 
-# Swipe / Drag & Drop
-omnic swipe --x1 540 --y1 1700 --x2 540 --y2 500 --duration 350 --curve 120 --human --target android --json
-omnic drag --x1 200 --y1 300 --x2 650 --y2 300 --duration 400 --target windows --json
-
-# Type & Key / Hotkey
-omnic type --text "OmniPilot v1.0.0" --clear --submit --mode step --human --target browser --json
-omnic hotkey --keys CTRL+SHIFT+T --target browser --json
-omnic key --key BACK --target android --json
-
-# Virtual Joystick + Concurrent Action Buttons (0=right, 90=up)
+# Virtual Joystick + Concurrent Action Buttons (0=right, 90=up, 180=left, 270=down)
 omnic joystick --x 260 --y 1650 --angle 45 --distance 140 --move-ms 120 --hold-ms 700 \
   --buttons '[{"x":950,"y":1700,"atMs":200,"durationMs":60}]' --human --target android --json
 
 # Choreographed Combo (max 50 steps, --repeat 1..20, 60s cap)
 omnic combo --steps '[{"type":"tap","x":500,"y":900},{"type":"wait","durationMs":150},{"type":"type","text":"hello","submit":true}]' --target android --json
+omnic rapid-tap --x 700 --y 1600 --count 8 --interval-ms 40 --human --target android --json
 ```
 
-## 4. Windows, Browser Tabs, Files & Gated Shell
+## 7. Windows, Browser Tabs, Clipboard, Files & Gated Shell
 
 ```bash
-# Desktop windows / Browser extension tabs
+# Desktop windows / Browser tabs
 omnic windows list --target windows --json
 omnic windows focus --title "Visual Studio Code" --target windows --json
-
-# Browser tabs (Browser Extension only)
 omnic browser tabs --target browser --json
 omnic browser new-tab --url "https://example.com" --target browser --json
 omnic browser close-tab --tab-id 2 --target browser --json
+omnic browser back --target browser --json
+omnic browser forward --target browser --json
 omnic browser reload --target browser --json
 
 # Clipboard

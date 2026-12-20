@@ -10,8 +10,9 @@ OmniPilot ships a portable **`agentskills.io`-compliant skill** at [`.agents/ski
 
 ```text
 .agents/skills/omnipilot/
-├── SKILL.md                      # Lightweight YAML frontmatter + core workflow
+├── SKILL.md                      # Lightweight YAML frontmatter + MCP/CLI fast loop
 └── references/
+    ├── mcp-playbook.md           # omnipilot-mcp setup & all 18 annotated tools
     ├── mobile-control.md         # Android Native OS & IME playbook
     ├── cli-playbook.md           # Copy-pasteable recipes for all 5 platforms
     └── error-recovery.md         # Exact ERR_* recovery decision tree & CAPTCHA rules
@@ -34,15 +35,35 @@ If you want an AI agent working in *another* project repo to use OmniPilot seaml
 
 ```markdown
 ## Remote Device & Browser Automation (OmniPilot)
-- Always pass `--json` to `omnic` commands and parse `{ ok, error, ... }` before acting.
-- Run `omnic devices --json` first; pass `--target <deviceId|platform|name>` whenever >1 target is connected.
-- Before clicking or tapping, capture `./screenshots_omniC/` via `omnic screenshot --json` and read the paired JSON `elements[].center` and PNG image.
+- Prefer `omnipilot-mcp` (18 stdio MCP tools) when your client supports MCP, or `omnic <cmd> --json` in shell loops.
+- Run `omni_devices` / `omnic devices --json` first; pass `target` / `--target <deviceId|platform|name>` whenever >1 target is connected.
+- Default to `omni_observe` / `omnic observe --compact --format text` (and `--diff` / `observeDiff: true`) + semantic selectors (`--text`, `--content-desc`, `--resource-id`, `--ref`); use `screenshot --max-width 540 --format jpeg` only for visual/canvas/proof needs.
+- Batch multi-step sequences with `omni_workflow` / `omnic workflow`, and wait with `wait-for` instead of polling screenshots.
 - Never attempt to solve or bypass CAPTCHAs/anti-bot gates; stop and ask the user to complete them on-device.
 ```
 
 ---
 
 ## 2. How the AI Agent Perception-Action Loop Works
+
+### Option A — Zero-Dependency MCP Server (`omnipilot-mcp`, 18 Tools)
+
+For MCP-capable clients (Claude Code, Antigravity, Cursor, Codex), configure `omnipilot-mcp` (stdio JSON-RPC 2.0, protocol `2025-11-25`) reusing the local `omnic serve` daemon:
+
+```json
+{
+  "mcpServers": {
+    "omnipilot": {
+      "command": "omnipilot-mcp",
+      "env": { "OMNIPILOT_TARGET": "android" }
+    }
+  }
+}
+```
+
+Mutating tools (`omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`) default to `returnObserve: true`, smart-settling the UI hash and returning the updated compact text tree in a single round-trip. See [`.agents/skills/omnipilot/references/mcp-playbook.md`](../.agents/skills/omnipilot/references/mcp-playbook.md) for the complete 18-tool inventory, macro save/replay, and cancellation semantics.
+
+### Option B — Fast CLI Loop (`omnic`)
 
 ### Step 1 — Preflight (`status` & `devices`)
 
@@ -75,10 +96,22 @@ Example `omnic devices --json` response:
 - If `devices` is empty, share a fresh pairing URL via `omnic pair --json`.
 - If `devices.length > 1`, **always** pass `--target <deviceId|platform|name>` on every command (e.g. `--target android`, `--target windows`, `--target browser`).
 
-### Step 2 — Perceive (`screenshot --json` or `ui-tree --stdout`)
+### Step 2 — Perceive (`observe --format text`, `wait-for`, or `screenshot --json`)
+
+Start with zero-PNG compact text observation (5x–10x fewer tokens than full JSON bounds):
+
+```bash
+omnic observe --compact --format text --target android
+omnic observe --compact --diff --format text --target android
+omnic wait-for --text-contains "Done" --timeout-ms 15000 --target android --json
+```
+
+When visual context, canvas/game content, or final proof is needed:
 
 ```bash
 omnic screenshot --target android --out-dir ./screenshots_omniC --json
+# Or fast downscaled JPEG preview:
+omnic screenshot --max-width 540 --format jpeg --quality 75 --target android --json
 ```
 
 Output on stdout:
@@ -103,19 +136,23 @@ The agent reads:
 
 > **Token-Saving Tip:** Once the agent knows the layout, use `omnic ui-tree --target android --stdout` between rapid steps to refresh DOM/Accessibility coordinates without transferring PNG bytes, then take a final `screenshot` to confirm visual state.
 
-### Step 3 — Act (`tap`, `click`, `type`, `scroll`, `swipe`, `key`, `browser`)
+### Step 3 — Act (`tap`, `click`, `type`, `scroll`, `swipe`, `key`, `workflow`)
 
-Always target `elements[i].center.x` and `elements[i].center.y`, and enable `--human` for natural timing/motion:
+Prefer semantic selectors (`--text`, `--content-desc`, `--resource-id`, `--ref`, `--nth`) with `--observe` / `--observe-diff` and `--action-id`:
 
 ```bash
-# Tap an input box found at center (540, 620)
-omnic tap --x 540 --y 620 --human --target android --json
+# Semantic selector tap + settled diff in one CLI call
+omnic tap --text "Send" --speed fast --observe-diff --action-id tap-send-1 --target android --json
 
-# Type text with human cadence and press Enter/Submit
-omnic type --text "wireless earbuds" --clear --submit --human --target android --json
+# Type directly into a targeted input field, clear, submit, and observe
+omnic type --into-desc "Message" --text "wireless earbuds" --clear --submit --speed fast --observe --target android --json
+
+# Multi-step workflow / parameterized macro
+omnic workflow --save open_search --steps '[{"type":"tap_selector","selector":{"contentDesc":"Search"}},{"type":"type","text":"{{query}}","submit":true}]' --json
+omnic workflow --run open_search --var query=weather --speed fast --target android --json
 
 # Scroll down to load more items
-omnic scroll --direction down --amount 5 --human --target android --json
+omnic scroll --direction down --amount 5 --speed fast --observe-diff --target android --json
 ```
 
 ### Step 4 — Verify & Recover

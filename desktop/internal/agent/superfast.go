@@ -1,0 +1,894 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/jpeg"
+	"image/png"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Codeleafly/OmniPilot/desktop/internal/auth"
+	"github.com/Codeleafly/OmniPilot/desktop/internal/protocol"
+	"github.com/Codeleafly/OmniPilot/desktop/internal/safety"
+)
+
+const (
+	actionCacheMax = 128
+	actionCacheTTL = 5 * time.Minute
+)
+
+type cachedActionEntry struct {
+	ActionID  string
+	Status    string
+	Result    any
+	Error     *protocol.CmdErrorDto
+	Timestamp string
+	StoredAt  time.Time
+}
+
+type observeSnapshot struct {
+	Timestamp    string
+	ActiveWindow string
+	Elements     []map[string]any
+	RefMap       map[string]map[string]any
+	Hash         string
+}
+
+type runtimeState struct {
+	mu            sync.Mutex
+	actions       map[string]cachedActionEntry
+	actionOrder   []string
+	lastObserve   *observeSnapshot
+	keepAwakeRef  int
+	keepAwakeExp  time.Time
+}
+
+var dispatcherStateMap sync.Map // map[*Dispatcher]*runtimeState
+
+func (d *Dispatcher) state() *runtimeState {
+	if existing, ok := dispatcherStateMap.Load(d); ok {
+		return existing.(*runtimeState)
+	}
+	st := &runtimeState{
+		actions: make(map[string]cachedActionEntry),
+	}
+	actual, _ := dispatcherStateMap.LoadOrStore(d, st)
+	return actual.(*runtimeState)
+}
+
+func (s *runtimeState) getAction(actionID string) (cachedActionEntry, bool) {
+	if actionID == "" {
+		return cachedActionEntry{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked()
+	e, ok := s.actions[actionID]
+	return e, ok
+}
+
+func (s *runtimeState) setAction(actionID, status string, result any, cmdErr *protocol.CmdErrorDto) {
+	if actionID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if _, existed := s.actions[actionID]; existed {
+		for i, k := range s.actionOrder {
+			if k == actionID {
+				s.actionOrder = append(s.actionOrder[:i], s.actionOrder[i+1:]...)
+				break
+			}
+		}
+	}
+	s.actions[actionID] = cachedActionEntry{
+		ActionID:  actionID,
+		Status:    status,
+		Result:    result,
+		Error:     cmdErr,
+		Timestamp: now.UTC().Format(time.RFC3339Nano),
+		StoredAt:  now,
+	}
+	s.actionOrder = append(s.actionOrder, actionID)
+	s.pruneLocked()
+}
+
+func (s *runtimeState) pruneLocked() {
+	now := time.Now()
+	for k, e := range s.actions {
+		if now.Sub(e.StoredAt) > actionCacheTTL {
+			delete(s.actions, k)
+		}
+	}
+	for len(s.actions) > actionCacheMax && len(s.actionOrder) > 0 {
+		oldest := s.actionOrder[0]
+		s.actionOrder = s.actionOrder[1:]
+		if _, ok := s.actions[oldest]; ok {
+			delete(s.actions, oldest)
+		}
+	}
+}
+
+func (s *runtimeState) getCachedActionResult(actionID string) (any, bool, error) {
+	entry, ok := s.getAction(actionID)
+	if !ok {
+		return nil, false, nil
+	}
+	if entry.Status == "executed" {
+		if m, isMap := entry.Result.(map[string]any); isMap {
+			copied := make(map[string]any, len(m)+2)
+			for k, v := range m {
+				copied[k] = v
+			}
+			copied["deduplicated"] = true
+			copied["actionId"] = actionID
+			return copied, true, nil
+		}
+		return entry.Result, true, nil
+	}
+	if entry.Error != nil {
+		return nil, true, fmt.Errorf("%s: %s", entry.Error.Code, entry.Error.Message)
+	}
+	return nil, true, errors.New("cached action failed")
+}
+
+func (s *runtimeState) recordActionError(actionID string, err error) {
+	if actionID == "" || err == nil {
+		return
+	}
+	if errors.Is(err, safety.ErrPausedByUser) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return
+	}
+	code := mapErrorCode(err)
+	s.setAction(actionID, "failed", nil, &protocol.CmdErrorDto{
+		Code:    code,
+		Message: err.Error(),
+	})
+}
+
+func (d *Dispatcher) maybeAttachObserve(ctx context.Context, sender BinarySender, id string, env protocol.SelectorEnvelope, res map[string]any) {
+	if (!env.ReturnObserve && !env.ObserveDiff) || res == nil {
+		return
+	}
+	if env.SettleMs != nil && *env.SettleMs > 0 {
+		wait := *env.SettleMs
+		if wait > 2000 {
+			wait = 2000
+		}
+		d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(wait)*time.Millisecond)
+	}
+	rawObs, _ := json.Marshal(map[string]any{"compact": true, "diff": env.ObserveDiff})
+	if obs, oerr := d.executeObserve(ctx, sender, id, rawObs); oerr == nil {
+		res["observation"] = obs
+	}
+}
+
+func (s *runtimeState) keepAwakeStatus() map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	active := s.keepAwakeRef > 0 && (s.keepAwakeExp.IsZero() || now.Before(s.keepAwakeExp))
+	if !active && !s.keepAwakeExp.IsZero() && now.After(s.keepAwakeExp) {
+		s.keepAwakeRef = 0
+		s.keepAwakeExp = time.Time{}
+	}
+	var expiresAt any
+	if active && !s.keepAwakeExp.IsZero() {
+		expiresAt = s.keepAwakeExp.UTC().Format(time.RFC3339Nano)
+	}
+	return map[string]any{
+		"active":     active,
+		"supported":  true,
+		"leaseCount": s.keepAwakeRef,
+		"expiresAt":  expiresAt,
+		"reason":     "software lease active (OS display sleep inhibition is best-effort per platform)",
+	}
+}
+
+func (d *Dispatcher) handleKeepAwake(rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseScreenKeepAwake(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	st := d.state()
+	st.mu.Lock()
+	switch p.Action {
+	case "on":
+		timeoutMin := p.TimeoutMin
+		if timeoutMin <= 0 {
+			timeoutMin = 10
+		}
+		st.keepAwakeRef++
+		exp := time.Now().Add(time.Duration(timeoutMin) * time.Minute)
+		if exp.After(st.keepAwakeExp) {
+			st.keepAwakeExp = exp
+		}
+	case "off":
+		if st.keepAwakeRef > 0 {
+			st.keepAwakeRef--
+		}
+		if st.keepAwakeRef == 0 {
+			st.keepAwakeExp = time.Time{}
+		}
+	case "status":
+	}
+	st.mu.Unlock()
+	return st.keepAwakeStatus(), nil
+}
+
+func isElementCompactKeep(el protocol.UiElementDto) bool {
+	if el.Clickable || el.LongClickable || el.Editable || el.Scrollable || el.Checkable || el.Focused {
+		return true
+	}
+	if strings.TrimSpace(el.Text) != "" || strings.TrimSpace(el.ContentDesc) != "" {
+		return true
+	}
+	cls := strings.ToLower(el.ClassName)
+	for _, hint := range []string{"button", "edit", "input", "check", "switch", "radio", "slider", "combo", "tab", "link"} {
+		if strings.Contains(cls, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func buildCompactSnapshot(elems []protocol.UiElementDto, activeWin string, compact, interactiveOnly bool, maxElems int) observeSnapshot {
+	if maxElems <= 0 {
+		maxElems = 200
+	}
+	out := make([]map[string]any, 0, len(elems))
+	refMap := make(map[string]map[string]any)
+	hashBuf := strings.Builder{}
+	hashBuf.WriteString(activeWin)
+
+	idx := 0
+	for _, el := range elems {
+		if interactiveOnly {
+			if !(el.Clickable || el.LongClickable || el.Editable || el.Scrollable || el.Checkable) {
+				continue
+			}
+		} else if compact && !isElementCompactKeep(el) {
+			continue
+		}
+		idx++
+		if idx > maxElems {
+			break
+		}
+		ref := fmt.Sprintf("e%d", idx)
+		item := map[string]any{
+			"ref":    ref,
+			"center": el.Center,
+			"bounds": el.Bounds,
+		}
+		if strings.TrimSpace(el.Text) != "" {
+			item["text"] = strings.TrimSpace(el.Text)
+		}
+		if strings.TrimSpace(el.ContentDesc) != "" {
+			item["contentDesc"] = strings.TrimSpace(el.ContentDesc)
+		}
+		if el.ResourceID != "" {
+			item["resourceId"] = el.ResourceID
+		}
+		if el.ClassName != "" {
+			item["className"] = el.ClassName
+		}
+		if el.Clickable {
+			item["clickable"] = true
+		}
+		if el.Editable {
+			item["editable"] = true
+		}
+		if el.Scrollable {
+			item["scrollable"] = true
+		}
+		if el.Checked {
+			item["checked"] = true
+		}
+		if !el.Enabled {
+			item["enabled"] = false
+		}
+		out = append(out, item)
+		refMap[ref] = item
+		hashBuf.WriteString(fmt.Sprintf("\n%s|%s|%s|%d,%d|%v%v", el.Text, el.ContentDesc, el.ResourceID, el.Center.X, el.Center.Y, el.Clickable, el.Editable))
+	}
+
+	sum := sha1.Sum([]byte(hashBuf.String()))
+	return observeSnapshot{
+		Timestamp:    time.Now().UTC().Format(time.RFC3339Nano),
+		ActiveWindow: activeWin,
+		Elements:     out,
+		RefMap:       refMap,
+		Hash:         hex.EncodeToString(sum[:])[:16],
+	}
+}
+
+func computeObserveDiff(prev, curr *observeSnapshot) map[string]any {
+	if prev.Hash == curr.Hash {
+		return map[string]any{"added": []any{}, "removed": []any{}, "changed": []any{}}
+	}
+	keyOf := func(el map[string]any) string {
+		pt, _ := el["center"].(protocol.PointDto)
+		return fmt.Sprintf("%v|%v|%v|%d,%d", el["resourceId"], el["className"], el["text"], pt.X, pt.Y)
+	}
+	prevSet := make(map[string]map[string]any, len(prev.Elements))
+	for _, el := range prev.Elements {
+		prevSet[keyOf(el)] = el
+	}
+	currSet := make(map[string]bool, len(curr.Elements))
+	added := make([]any, 0)
+	for _, el := range curr.Elements {
+		k := keyOf(el)
+		currSet[k] = true
+		if _, ok := prevSet[k]; !ok {
+			added = append(added, el)
+		}
+	}
+	removed := make([]any, 0)
+	for k, el := range prevSet {
+		if !currSet[k] {
+			removed = append(removed, el)
+		}
+	}
+	return map[string]any{"added": added, "removed": removed, "changed": []any{}}
+}
+
+func (d *Dispatcher) executeObserve(ctx context.Context, sender BinarySender, id string, rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseObserve(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	compact := true
+	if p.Compact != nil {
+		compact = *p.Compact
+	}
+	includeAll := p.IncludeAll || d.Gate.IncludeAllNodes()
+	elems, activeWin, err := d.Driver.DumpUITree(ctx, includeAll)
+	if err != nil {
+		return nil, err
+	}
+	screen, _ := d.Driver.GetScreenInfo()
+	snap := buildCompactSnapshot(elems, activeWin, compact, p.InteractiveOnly, p.MaxElements)
+
+	st := d.state()
+	st.mu.Lock()
+	prev := st.lastObserve
+	st.lastObserve = &snap
+	st.mu.Unlock()
+
+	res := map[string]any{
+		"timestamp":    snap.Timestamp,
+		"screen":       screen,
+		"activeWindow": snap.ActiveWindow,
+		"elementCount": len(snap.Elements),
+		"elements":     snap.Elements,
+		"hash":         snap.Hash,
+		"screenOn":     true,
+		"keepAwake":    st.keepAwakeStatus(),
+	}
+
+	if p.Diff && prev != nil && prev.ActiveWindow == snap.ActiveWindow {
+		diff := computeObserveDiff(prev, &snap)
+		res["full"] = false
+		res["unchanged"] = prev.Hash == snap.Hash
+		res["diff"] = diff
+	}
+
+	if p.Screenshot == "thumb" || p.Screenshot == "full" {
+		capRes, cerr := d.Driver.CaptureScreenshotPNG(ctx, "auto")
+		if cerr == nil && len(capRes.PngBytes) > 0 {
+			bytesOut := capRes.PngBytes
+			mime := "image/png"
+			var transform map[string]any
+			if p.Screenshot == "thumb" {
+				if scaled, t, ok := transformImageBytes(capRes.PngBytes, 360, 72, "jpeg", nil); ok {
+					bytesOut = scaled
+					mime = "image/jpeg"
+					transform = t
+				}
+			}
+			sha := auth.Sha256Hex(bytesOut)
+			if totalChunks, serr := sender.SendBinaryPayload(id, "screenshot", mime, bytesOut, sha); serr == nil {
+				res["hasBinary"] = true
+				res["totalChunks"] = totalChunks
+				res["sha256"] = sha
+				if transform != nil {
+					res["captureTransform"] = transform
+				}
+			}
+		}
+	}
+	return res, nil
+}
+
+// transformImageBytes applies optional crop, nearest-neighbour downscale, and PNG/JPEG encoding with stdlib only.
+func transformImageBytes(pngBytes []byte, maxWidth, quality int, format string, crop *protocol.CropSpec) ([]byte, map[string]any, bool) {
+	if maxWidth <= 0 && (format == "" || format == "png") && crop == nil {
+		return pngBytes, nil, false
+	}
+	src, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		return pngBytes, nil, false
+	}
+	bounds := src.Bounds()
+	offsetX, offsetY := 0, 0
+	if crop != nil {
+		sub := image.Rect(
+			bounds.Min.X+crop.X,
+			bounds.Min.Y+crop.Y,
+			bounds.Min.X+crop.X+crop.W,
+			bounds.Min.Y+crop.Y+crop.H,
+		).Intersect(bounds)
+		if !sub.Empty() {
+			offsetX = sub.Min.X - bounds.Min.X
+			offsetY = sub.Min.Y - bounds.Min.Y
+			cropped := image.NewRGBA(image.Rect(0, 0, sub.Dx(), sub.Dy()))
+			draw.Draw(cropped, cropped.Bounds(), src, sub.Min, draw.Src)
+			src = cropped
+			bounds = src.Bounds()
+		}
+	}
+
+	scale := 1.0
+	dstW := bounds.Dx()
+	dstH := bounds.Dy()
+	if maxWidth > 0 && dstW > maxWidth {
+		scale = float64(maxWidth) / float64(dstW)
+		dstW = maxWidth
+		dstH = int(float64(bounds.Dy()) * scale)
+		if dstH < 1 {
+			dstH = 1
+		}
+		dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+		for y := 0; y < dstH; y++ {
+			sy := bounds.Min.Y + y*bounds.Dy()/dstH
+			for x := 0; x < dstW; x++ {
+				sx := bounds.Min.X + x*bounds.Dx()/dstW
+				dst.Set(x, y, src.At(sx, sy))
+			}
+		}
+		src = dst
+	}
+
+	outFmt := format
+	if outFmt == "" {
+		outFmt = "png"
+	}
+	var buf bytes.Buffer
+	if outFmt == "jpeg" {
+		q := quality
+		if q <= 0 {
+			q = 80
+		}
+		if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: q}); err != nil {
+			return pngBytes, nil, false
+		}
+	} else {
+		if err := png.Encode(&buf, src); err != nil {
+			return pngBytes, nil, false
+		}
+	}
+
+	transform := map[string]any{
+		"scale":   scale,
+		"offsetX": offsetX,
+		"offsetY": offsetY,
+		"width":   dstW,
+		"height":  dstH,
+		"format":  outFmt,
+	}
+	if crop != nil {
+		transform["crop"] = crop
+	}
+	return buf.Bytes(), transform, true
+}
+
+func (d *Dispatcher) executeScreenshotEnhanced(ctx context.Context, sender BinarySender, id string, rawParams json.RawMessage) (any, error) {
+	extra, err := protocol.ParseScreenshotExtra(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	includeUi := true
+	if extra.IncludeUi != nil {
+		includeUi = *extra.IncludeUi
+	}
+	frames := extra.Frames
+	if frames <= 0 {
+		frames = 1
+	}
+	intervalMs := extra.IntervalMs
+	if intervalMs <= 0 {
+		intervalMs = 200
+	}
+
+	capRes, err := d.Driver.CaptureScreenshotPNG(ctx, extra.Method)
+	if err != nil {
+		return nil, err
+	}
+	outBytes, transform, transformed := transformImageBytes(capRes.PngBytes, extra.MaxWidth, extra.Quality, extra.Format, extra.Crop)
+	mime := "image/png"
+	if transformed && extra.Format == "jpeg" {
+		mime = "image/jpeg"
+	}
+
+	var seriesFrames []map[string]any
+	if frames > 1 {
+		seriesFrames = make([]map[string]any, 0, frames)
+		seriesFrames = append(seriesFrames, map[string]any{
+			"index":     0,
+			"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+			"format":    strings.TrimPrefix(mime, "image/"),
+			"base64":    base64.StdEncoding.EncodeToString(outBytes),
+		})
+		for i := 1; i < frames; i++ {
+			if !d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(intervalMs)*time.Millisecond) {
+				break
+			}
+			fCap, ferr := d.Driver.CaptureScreenshotPNG(ctx, extra.Method)
+			if ferr != nil {
+				break
+			}
+			fb, _, fTransformed := transformImageBytes(fCap.PngBytes, extra.MaxWidth, extra.Quality, extra.Format, extra.Crop)
+			fMime := "image/png"
+			if fTransformed && extra.Format == "jpeg" {
+				fMime = "image/jpeg"
+			}
+			seriesFrames = append(seriesFrames, map[string]any{
+				"index":     i,
+				"timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+				"format":    strings.TrimPrefix(fMime, "image/"),
+				"base64":    base64.StdEncoding.EncodeToString(fb),
+			})
+		}
+	}
+
+	elems := []protocol.UiElementDto{}
+	activeWin := capRes.ActiveWindow
+	if includeUi {
+		if tree, aw, derr := d.Driver.DumpUITree(ctx, d.Gate.IncludeAllNodes()); derr == nil {
+			if tree != nil {
+				elems = tree
+			}
+			if aw != "" {
+				activeWin = aw
+			}
+		}
+	}
+
+	sha := auth.Sha256Hex(outBytes)
+	totalChunks, err := sender.SendBinaryPayload(id, "screenshot", mime, outBytes, sha)
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]any{
+		"timestamp":     time.Now().UTC().Format(time.RFC3339Nano),
+		"screen":        capRes.Screen,
+		"activeWindow":  activeWin,
+		"captureMethod": capRes.Method,
+		"elementCount":  len(elems),
+		"elements":      elems,
+		"hasBinary":     true,
+		"totalChunks":   totalChunks,
+		"sha256":        sha,
+		"format":        strings.TrimPrefix(mime, "image/"),
+	}
+	if transform != nil {
+		res["captureTransform"] = transform
+	}
+	if len(seriesFrames) > 0 {
+		res["frames"] = seriesFrames
+		res["seriesFallback"] = true
+	}
+	return res, nil
+}
+
+func matchUiElement(el protocol.UiElementDto, sel *protocol.SelectorSpec) (exact bool, contains bool) {
+	exact = true
+	contains = true
+	if sel.Text != "" {
+		want := strings.ToLower(strings.TrimSpace(sel.Text))
+		got := strings.ToLower(strings.TrimSpace(el.Text))
+		if got != want {
+			exact = false
+		}
+		if !strings.Contains(got, want) {
+			contains = false
+		}
+	}
+	if sel.ContentDesc != "" {
+		want := strings.ToLower(strings.TrimSpace(sel.ContentDesc))
+		got := strings.ToLower(strings.TrimSpace(el.ContentDesc))
+		if got != want {
+			exact = false
+		}
+		if !strings.Contains(got, want) {
+			contains = false
+		}
+	}
+	if sel.ResourceID != "" {
+		want := strings.ToLower(strings.TrimSpace(sel.ResourceID))
+		got := strings.ToLower(strings.TrimSpace(el.ResourceID))
+		if got != want && !strings.HasSuffix(got, "/"+want) {
+			exact = false
+		}
+		if !strings.Contains(got, want) {
+			contains = false
+		}
+	}
+	if sel.ClassName != "" {
+		want := strings.ToLower(strings.TrimSpace(sel.ClassName))
+		got := strings.ToLower(strings.TrimSpace(el.ClassName))
+		if got != want && !strings.HasSuffix(got, "."+want) {
+			exact = false
+		}
+		if !strings.Contains(got, want) {
+			contains = false
+		}
+	}
+	return exact, contains
+}
+
+var errAmbiguousTarget = errors.New("ambiguous target")
+
+func (d *Dispatcher) resolveSelectorPoint(ctx context.Context, sel *protocol.SelectorSpec) (protocol.PointDto, string, error) {
+	if err := protocol.ValidateSelector(sel); err != nil {
+		return protocol.PointDto{}, "", err
+	}
+	if sel.Ref != "" {
+		st := d.state()
+		st.mu.Lock()
+		snap := st.lastObserve
+		st.mu.Unlock()
+		if snap != nil {
+			if item, ok := snap.RefMap[sel.Ref]; ok {
+				if pt, ok := item["center"].(protocol.PointDto); ok {
+					return pt, sel.Ref, nil
+				}
+			}
+		}
+		return protocol.PointDto{}, "", fmt.Errorf("%w: cached ref %q not found", protocol.CauseTargetNotFound, sel.Ref)
+	}
+
+	elems, _, err := d.Driver.DumpUITree(ctx, true)
+	if err != nil {
+		return protocol.PointDto{}, "", err
+	}
+	var exact []protocol.UiElementDto
+	var partial []protocol.UiElementDto
+	for _, el := range elems {
+		ex, co := matchUiElement(el, sel)
+		if ex && !sel.Contains {
+			exact = append(exact, el)
+		} else if co {
+			partial = append(partial, el)
+		}
+	}
+	matches := partial
+	if !sel.Contains && len(exact) > 0 {
+		matches = exact
+	}
+	if len(matches) == 0 {
+		return protocol.PointDto{}, "", fmt.Errorf("%w: no UI element matched selector", protocol.CauseTargetNotFound)
+	}
+	if sel.Nth != nil {
+		if *sel.Nth >= len(matches) {
+			return protocol.PointDto{}, "", fmt.Errorf("%w: selector nth=%d out of range (%d matches)", protocol.CauseTargetNotFound, *sel.Nth, len(matches))
+		}
+		m := matches[*sel.Nth]
+		return m.Center, m.Text, nil
+	}
+	if len(matches) > 1 {
+		return protocol.PointDto{}, "", fmt.Errorf("%w: selector matched %d elements; pass nth or ref", errAmbiguousTarget, len(matches))
+	}
+	return matches[0].Center, matches[0].Text, nil
+}
+
+func waitConditionsMatch(elems []protocol.UiElementDto, activeWin string, conds protocol.WaitForParams) bool {
+	if conds.PackageName != "" && !strings.Contains(strings.ToLower(activeWin), strings.ToLower(conds.PackageName)) {
+		return false
+	}
+	checkPresent := func(want string, exact bool, field func(protocol.UiElementDto) string) bool {
+		q := strings.ToLower(want)
+		for _, el := range elems {
+			v := strings.ToLower(strings.TrimSpace(field(el)))
+			if exact && v == q {
+				return true
+			}
+			if !exact && strings.Contains(v, q) {
+				return true
+			}
+		}
+		return false
+	}
+	if conds.Text != "" && !checkPresent(conds.Text, true, func(e protocol.UiElementDto) string { return e.Text }) {
+		return false
+	}
+	if conds.TextContains != "" && !checkPresent(conds.TextContains, false, func(e protocol.UiElementDto) string { return e.Text }) {
+		return false
+	}
+	if conds.TextGone != "" && checkPresent(conds.TextGone, false, func(e protocol.UiElementDto) string { return e.Text }) {
+		return false
+	}
+	if conds.ContentDesc != "" && !checkPresent(conds.ContentDesc, true, func(e protocol.UiElementDto) string { return e.ContentDesc }) {
+		return false
+	}
+	if conds.ContentDescContains != "" && !checkPresent(conds.ContentDescContains, false, func(e protocol.UiElementDto) string { return e.ContentDesc }) {
+		return false
+	}
+	if conds.ContentDescGone != "" && checkPresent(conds.ContentDescGone, false, func(e protocol.UiElementDto) string { return e.ContentDesc }) {
+		return false
+	}
+	if conds.ResourceID != "" && !checkPresent(conds.ResourceID, false, func(e protocol.UiElementDto) string { return e.ResourceID }) {
+		return false
+	}
+	if conds.ClassName != "" && !checkPresent(conds.ClassName, false, func(e protocol.UiElementDto) string { return e.ClassName }) {
+		return false
+	}
+	return true
+}
+
+func (d *Dispatcher) executeWaitFor(ctx context.Context, rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseWaitFor(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	deadline := start.Add(time.Duration(p.TimeoutMs) * time.Millisecond)
+	var lastSnap observeSnapshot
+	for {
+		elems, activeWin, derr := d.Driver.DumpUITree(ctx, false)
+		if derr == nil {
+			lastSnap = buildCompactSnapshot(elems, activeWin, true, false, 200)
+			if waitConditionsMatch(elems, activeWin, p) {
+				return map[string]any{
+					"found":     true,
+					"elapsedMs": time.Since(start).Milliseconds(),
+					"lastSeen": map[string]any{
+						"activeWindow": lastSnap.ActiveWindow,
+						"elements":     lastSnap.Elements,
+						"hash":         lastSnap.Hash,
+					},
+				}, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return map[string]any{
+				"found":     false,
+				"elapsedMs": time.Since(start).Milliseconds(),
+				"lastSeen": map[string]any{
+					"activeWindow": lastSnap.ActiveWindow,
+					"elements":     lastSnap.Elements,
+					"hash":         lastSnap.Hash,
+				},
+			}, nil
+		}
+		if !d.Gate.AwaitDelayUnlessPaused(ctx, 150*time.Millisecond) {
+			return nil, context.Canceled
+		}
+	}
+}
+
+func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, id string, rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseWorkflow(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	if p.ActionID != "" {
+		if cached, hit, cerr := d.state().getCachedActionResult(p.ActionID); hit {
+			return cached, cerr
+		}
+	}
+	stopOnError := true
+	if p.StopOnError != nil {
+		stopOnError = *p.StopOnError
+	}
+	finalObserve := true
+	if p.FinalObserve != nil {
+		finalObserve = *p.FinalObserve
+	}
+
+	if p.KeepScreenOnMinutes > 0 {
+		rawOn, _ := json.Marshal(map[string]any{"action": "on", "timeoutMin": p.KeepScreenOnMinutes})
+		_, _ = d.handleKeepAwake(rawOn)
+		defer func() {
+			rawOff, _ := json.Marshal(map[string]any{"action": "off"})
+			_, _ = d.handleKeepAwake(rawOff)
+		}()
+	}
+
+	results := make([]map[string]any, 0, len(p.Steps))
+	stoppedAt := any(nil)
+	for i, rawStep := range p.Steps {
+		if d.Gate.IsPaused() {
+			return nil, safety.ErrPausedByUser
+		}
+		var hdr struct {
+			Type       string `json:"type"`
+			ActionID   string `json:"actionId,omitempty"`
+			DurationMs int    `json:"durationMs,omitempty"`
+		}
+		t0 := time.Now()
+		if err := json.Unmarshal(rawStep, &hdr); err != nil {
+			res := map[string]any{"index": i, "type": "unknown", "status": "error", "ms": time.Since(t0).Milliseconds(), "error": map[string]any{"code": protocol.ErrInvalidPayload, "message": err.Error()}}
+			results = append(results, res)
+			if stopOnError {
+				stoppedAt = i
+				break
+			}
+			continue
+		}
+		var stepData any
+		var stepErr error
+		switch hdr.Type {
+		case "wait_ms":
+			if hdr.DurationMs > 0 {
+				if !d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(hdr.DurationMs)*time.Millisecond) {
+					stepErr = safety.ErrPausedByUser
+				}
+			}
+			stepData = map[string]any{"waitedMs": hdr.DurationMs}
+		case "tap_selector":
+			stepData, stepErr = d.execute(ctx, sender, id, "tap", rawStep, nil)
+		case "type_selector":
+			stepData, stepErr = d.execute(ctx, sender, id, "type", rawStep, nil)
+		case "hotkey":
+			stepData, stepErr = d.execute(ctx, sender, id, "key", rawStep, nil)
+		case "capture_series":
+			stepData, stepErr = d.executeScreenshotEnhanced(ctx, sender, id, rawStep)
+		default:
+			stepData, stepErr = d.execute(ctx, sender, id, hdr.Type, rawStep, nil)
+		}
+		if stepErr != nil {
+			if errors.Is(stepErr, safety.ErrPausedByUser) {
+				return nil, safety.ErrPausedByUser
+			}
+			results = append(results, map[string]any{
+				"index":    i,
+				"type":     hdr.Type,
+				"status":   "error",
+				"ms":       time.Since(t0).Milliseconds(),
+				"actionId": hdr.ActionID,
+				"error":    map[string]any{"code": mapErrorCode(stepErr), "message": stepErr.Error()},
+			})
+			if stopOnError {
+				stoppedAt = i
+				break
+			}
+			continue
+		}
+		results = append(results, map[string]any{
+			"index":    i,
+			"type":     hdr.Type,
+			"status":   "ok",
+			"ms":       time.Since(t0).Milliseconds(),
+			"actionId": hdr.ActionID,
+			"data":     stepData,
+		})
+	}
+
+	out := map[string]any{
+		"completed": stoppedAt == nil,
+		"stoppedAt": stoppedAt,
+		"stepCount": len(results),
+		"steps":     results,
+	}
+	if finalObserve && stoppedAt == nil {
+		if obs, oerr := d.executeObserve(ctx, sender, id, json.RawMessage(`{"compact":true}`)); oerr == nil {
+			out["finalObserve"] = obs
+		}
+	}
+	if p.ActionID != "" {
+		d.state().setAction(p.ActionID, "executed", out, nil)
+	}
+	return out, nil
+}
