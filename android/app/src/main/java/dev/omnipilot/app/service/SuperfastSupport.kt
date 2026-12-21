@@ -235,9 +235,7 @@ class KeepAwakeManager(
             ).apply {
                 setReferenceCounted(false)
             }.also { partialWakeLock = it }
-            if (wl.isHeld) {
-                wl.release()
-            }
+            // Non-reference-counted WakeLock.acquire(timeout) refreshes the deadline atomically.
             wl.acquire(durationMs)
         }
     }

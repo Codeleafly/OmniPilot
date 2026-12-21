@@ -74,6 +74,7 @@ Execute a multi-step sequence in one call (agent-side primary, CLI sequential fa
 omnic workflow (--steps-file <path> | --steps '<json>' | --run <name> | --list-macros | --delete-macro <name>) [--save <name>] [--description <text>] [--var <key=value>]... [--stop-on-error | --continue-on-error] [--keep-screen-on-minutes <0..120>] [--no-final-observe] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--timeout <ms>] [--json]
 ```
 - Supported step types (max `50` steps): `launch`, `observe`, `tap_selector`, `type_selector`, `tap`, `type`, `key`, `hotkey`, `swipe`, `scroll`, `wait_for`, `wait_ms`, `screenshot`, `open_url`, `clipboard`, `capture_series`.
+- Text summary output includes failed step details (`type`, error `code`/`message`, candidate count on `ERR_AMBIGUOUS_TARGET`) and formatted `finalObserve` text when present.
 - `--save <name>` saves steps without executing; `--var key=value` substitutes `{{key}}` placeholders. Macro names match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` (blocks path traversal).
 
 ### `omnic wait-for`
@@ -95,7 +96,7 @@ Control the reversible session keep-awake lease (never modifies system `SCREEN_O
 ```bash
 omnic screen-keep-awake <on|off|status> [--timeout-min <1..120>] [--target <dev>] [--json]
 ```
-- Android caps individual `WakeLock` leases at `15` minutes and releases on pause, disconnect, or service timeout. Desktop maintains a software lease; Browser reports `supported: false`.
+- Android caps individual keep-awake leases at `15` minutes, prefers a 1x1 invisible `TYPE_ACCESSIBILITY_OVERLAY` (`FLAG_KEEP_SCREEN_ON`) with `PARTIAL_WAKE_LOCK` fallback (reporting `mode`: `accessibility_overlay` | `partial_wakelock` | `none`), and releases on pause, disconnect, expiry, or service timeout. Desktop maintains a software lease; Browser reports `supported: false`.
 
 ### `omnic screenshot`
 Capture a PNG (or scaled JPEG / crop / frame series) screenshot and its paired UI coordinate JSON file.

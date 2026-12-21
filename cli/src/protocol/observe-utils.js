@@ -265,35 +265,43 @@ export function formatObservationText(obs) {
  * and appends formatted `finalObserve` snapshot text when present.
  */
 export function formatWorkflowSummaryLines(data = {}, totalSteps = undefined) {
-  const stepResults = Array.isArray(data?.steps) ? data.steps : [];
-  const total = totalSteps ?? data?.stepCount ?? stepResults.length;
-  const stoppedAt = data?.stoppedAt !== undefined ? data.stoppedAt : null;
+  const safeData = data && typeof data === 'object' ? data : {};
+  const stepResults = Array.isArray(safeData.steps) ? safeData.steps : [];
+  const total = totalSteps ?? safeData.stepCount ?? stepResults.length;
+  const stoppedAt = safeData.stoppedAt !== undefined ? safeData.stoppedAt : null;
   const hasStopped = stoppedAt !== null;
-  const completed = hasStopped ? false : Boolean(data?.completed);
+  const completed = hasStopped ? false : Boolean(safeData.completed);
+  const statusText = completed
+    ? 'completed'
+    : (hasStopped ? `stopped at step ${stoppedAt}` : 'stopped');
 
   const lines = [
-    `Workflow ${completed ? 'completed' : `stopped at step ${stoppedAt}`} (${stepResults.length}/${total} steps${data?.fallback ? ', CLI fallback' : ''})`,
+    `Workflow ${statusText} (${stepResults.length}/${total} steps${safeData.fallback ? ', CLI fallback' : ''})`,
   ];
 
-  if (hasStopped) {
-    const failedStep = stepResults.find((s) => s?.index === stoppedAt)
+  if (!completed) {
+    const failedStep = (hasStopped ? stepResults.find((s) => s?.index === stoppedAt) : null)
       || stepResults.find((s) => s?.status === 'error')
-      || stepResults[stoppedAt];
+      || (hasStopped ? stepResults[stoppedAt] : null);
     if (failedStep) {
+      const failedIdx = failedStep.index ?? stoppedAt ?? '?';
       const stepType = failedStep.type || 'unknown';
-      const errObj = failedStep.error || {};
+      const rawErr = failedStep.error;
+      const errObj = rawErr && typeof rawErr === 'object' ? rawErr : {};
       const errCode = errObj.code || 'ERR_INTERNAL';
-      const errMsg = errObj.message || 'step failed';
+      const errMsg = typeof rawErr === 'string' && rawErr.trim().length > 0
+        ? rawErr
+        : (errObj.message || 'step failed');
       const candidates = errObj.details?.candidates || errObj.candidates;
       const candSuffix = errCode === 'ERR_AMBIGUOUS_TARGET' && Array.isArray(candidates)
         ? ` (${candidates.length} candidates)`
         : '';
-      lines.push(`Failed step ${stoppedAt} (${stepType}) [${errCode}]: ${errMsg}${candSuffix}`);
+      lines.push(`Failed step ${failedIdx} (${stepType}) [${errCode}]: ${errMsg}${candSuffix}`);
     }
   }
 
-  const finalObs = data?.finalObserve;
-  if (finalObs && typeof finalObs === 'object') {
+  const finalObs = safeData.finalObserve;
+  if (finalObs && typeof finalObs === 'object' && !Array.isArray(finalObs)) {
     if (typeof finalObs.snapshotText === 'string' && finalObs.snapshotText.trim().length > 0) {
       lines.push(finalObs.snapshotText);
     } else if (

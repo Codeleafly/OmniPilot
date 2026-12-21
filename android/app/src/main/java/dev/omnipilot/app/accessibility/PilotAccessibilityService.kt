@@ -89,6 +89,9 @@ class PilotAccessibilityService : AccessibilityService() {
     private var keepAwakeView: View? = null
 
     @Volatile
+    private var isServiceBound = false
+
+    @Volatile
     private var keepAwakeRequested = false
 
     @Volatile
@@ -101,11 +104,13 @@ class PilotAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        isServiceBound = true
         instance = this
         _isConnected.value = true
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        isServiceBound = false
         removeKeepAwakeOverlayImmediate()
         if (instance === this) {
             instance = null
@@ -125,6 +130,7 @@ class PilotAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        isServiceBound = false
         removeKeepAwakeOverlayImmediate()
         if (instance === this) {
             instance = null
@@ -137,6 +143,10 @@ class PilotAccessibilityService : AccessibilityService() {
     fun isKeepAwakeOverlayActiveOrPending(): Boolean = isKeepAwakeOverlayAttached || keepAwakeRequested
 
     fun setKeepAwakeOverlay(enabled: Boolean): Boolean {
+        if (enabled && !isServiceBound) {
+            keepAwakeRequested = false
+            return false
+        }
         keepAwakeRequested = enabled
         mainHandler.removeCallbacks(overlaySyncRunnable)
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -154,7 +164,7 @@ class PilotAccessibilityService : AccessibilityService() {
             isKeepAwakeOverlayAttached = false
             return
         }
-        if (keepAwakeRequested) {
+        if (keepAwakeRequested && isServiceBound) {
             if (keepAwakeView != null) {
                 isKeepAwakeOverlayAttached = true
                 return

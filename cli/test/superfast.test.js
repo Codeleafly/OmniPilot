@@ -159,3 +159,19 @@ test('formatWorkflowSummaryLines includes step error details and formats native 
   assert.match(lines[2], /pkg:com\.example\.app/);
   assert.match(lines[2], /\[e1\] EditText "Title"/);
 });
+
+test('formatWorkflowSummaryLines handles null/empty data, missing stoppedAt, string errors, and non-object finalObserve', () => {
+  const emptyLines = formatWorkflowSummaryLines(null, 0);
+  assert.deepEqual(emptyLines, ['Workflow stopped (0/0 steps)']);
+
+  const missingStopped = formatWorkflowSummaryLines({
+    completed: false,
+    stoppedAt: null,
+    steps: [{ index: 1, type: 'tap', status: 'error', error: 'native boom' }],
+    finalObserve: 'not-an-object',
+  }, 2);
+  assert.deepEqual(missingStopped, [
+    'Workflow stopped (1/2 steps)',
+    'Failed step 1 (tap) [ERR_INTERNAL]: native boom',
+  ]);
+});

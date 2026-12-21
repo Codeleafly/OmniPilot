@@ -51,7 +51,7 @@ Default to **zero-PNG compact text observation** and **single-call act+observe**
 | Wait for UI text/desc/package/id | `omni_wait_for` (`textContains:"Done"`) | `omnic wait-for --text-contains "Done" --timeout-ms 30000` |
 | Stream live UI deltas | — | `omnic observe --watch --interval-ms 250 --format text` |
 | Visual / Canvas / WebGL / Game / Final proof | `omni_screenshot` (`maxWidth:540, format:"jpeg"`) | `omnic screenshot --max-width 540 --format jpeg --json` |
-| Check reversible wake-lock lease | `omni_screen_keep_awake` (`action:"status"`) | `omnic screen-keep-awake status --json` |
+| Check reversible keep-awake lease (`mode`) | `omni_screen_keep_awake` (`action:"status"`) | `omnic screen-keep-awake status --json` |
 | Recover after timeout with `actionId` | `omni_action_status` (`actionId:"..."`) | `omnic action-status --action-id <id> --json` |
 
 ### Core Speed & Accuracy Rules
