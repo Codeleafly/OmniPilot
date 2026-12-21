@@ -8,6 +8,7 @@ import {
   computeObservationHash,
   diffObservations,
   formatObservationText,
+  formatWorkflowSummaryLines,
   matchSelectorOnElements,
   applyTemplateVars,
 } from '../protocol/observe-utils.js';
@@ -1032,9 +1033,7 @@ export async function runWorkflowCommand(args) {
   printResult({
     json: values.json,
     data,
-    lines: [
-      `Workflow ${data.completed ? 'completed' : `stopped at step ${data.stoppedAt}`} (${data.steps?.length ?? 0}/${parsedSteps.length} steps${data.fallback ? ', CLI fallback' : ''})`,
-    ],
+    lines: formatWorkflowSummaryLines(data, parsedSteps.length),
   });
 }
 

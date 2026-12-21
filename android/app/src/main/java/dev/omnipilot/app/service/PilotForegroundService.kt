@@ -55,6 +55,7 @@ import dev.omnipilot.app.protocol.DeviceStatusMsg
 import dev.omnipilot.app.protocol.ErrorCodes
 import dev.omnipilot.app.protocol.PermissionsState
 import dev.omnipilot.app.protocol.ProtocolJson
+import dev.omnipilot.app.protocol.ScreenInfo
 import dev.omnipilot.app.protocol.ValidatedKey
 import dev.omnipilot.app.security.HmacAuth
 import dev.omnipilot.app.security.PausedByUserException
@@ -153,7 +154,22 @@ class PilotForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        keepAwake = KeepAwakeManager(this)
+        keepAwake = KeepAwakeManager(
+            this,
+            object : KeepAwakeOverlayBridge {
+                override fun setEnabled(enabled: Boolean): Boolean {
+                    return PilotAccessibilityService.instance?.setKeepAwakeOverlay(enabled) ?: false
+                }
+
+                override fun isAttached(): Boolean {
+                    return PilotAccessibilityService.instance?.isKeepAwakeOverlayAttached == true
+                }
+
+                override fun isActiveOrPending(): Boolean {
+                    return PilotAccessibilityService.instance?.isKeepAwakeOverlayActiveOrPending() == true
+                }
+            },
+        )
         createNotificationChannels()
         wsClient = PilotWsClient(this) { id, command, params, uploadedBytes ->
             executeRemoteCommand(id, command, params, uploadedBytes)
@@ -193,6 +209,7 @@ class PilotForegroundService : Service() {
         }
         serviceScope.launch {
             PilotAccessibilityService.isConnected.collectLatest {
+                keepAwake.syncOverlay()
                 pushDeviceStatus()
             }
         }
@@ -777,8 +794,7 @@ class PilotForegroundService : Service() {
                                         if (sel != null) {
                                             when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
                                                 is SelectorResolveResult.Matched -> {
-                                                    GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
-                                                    if (!SafetyGate.awaitDelayUnlessPaused(80L)) throw PausedByUserException()
+                                                    focusAndWaitEditable(acc, r.center.x, r.center.y, screen)
                                                 }
                                                 is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
                                                 is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
@@ -1398,8 +1414,7 @@ class PilotForegroundService : Service() {
                         val screen = ScreenCaptureManager.getScreenInfo(this)
                         when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
                             is SelectorResolveResult.Matched -> {
-                                GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
-                                delay(80L)
+                                focusAndWaitEditable(acc, r.center.x, r.center.y, screen)
                             }
                             is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
                             is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
@@ -1632,6 +1647,32 @@ class PilotForegroundService : Service() {
                 ok = false,
                 error = CmdErrorDto(code, errMsg),
             )
+        }
+    }
+
+    private suspend fun focusAndWaitEditable(
+        acc: PilotAccessibilityService,
+        centerX: Int,
+        centerY: Int,
+        screen: ScreenInfo,
+    ) {
+        GestureEngine.tap(acc, centerX, centerY, 50L, screen.width, screen.height, false, null)
+        val isWebView = withContext(Dispatchers.Main) { acc.isWebViewContext() }
+        val minSettleMs = if (isWebView) 300L else 120L
+        val maxWaitMs = 450L
+        val pollMs = 50L
+        val startMs = SystemClock.elapsedRealtime()
+        while (true) {
+            val elapsed = SystemClock.elapsedRealtime() - startMs
+            val remaining = maxWaitMs - elapsed
+            if (remaining <= 0L) break
+            val stepWait = pollMs.coerceAtMost(remaining)
+            if (!SafetyGate.awaitDelayUnlessPaused(stepWait)) throw PausedByUserException()
+            val afterWaitElapsed = SystemClock.elapsedRealtime() - startMs
+            if (afterWaitElapsed >= minSettleMs) {
+                val hasFocused = withContext(Dispatchers.Main) { acc.hasFocusedEditable() }
+                if (hasFocused) break
+            }
         }
     }
 

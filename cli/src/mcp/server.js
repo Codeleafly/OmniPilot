@@ -16,6 +16,7 @@ import {
   computeObservationHash,
   diffObservations,
   formatObservationText,
+  formatWorkflowSummaryLines,
   matchSelectorOnElements,
 } from '../protocol/observe-utils.js';
 import {
@@ -1632,10 +1633,7 @@ function createMcpContext({
           const err = res?.error || { code: ERROR_CODES.ERR_INTERNAL, message: 'workflow failed.' };
           throw new ProtocolError(err.code, err.message, err.details);
         }
-        const lines = [
-          `Workflow ${data.completed ? 'completed' : `stopped at step ${data.stoppedAt}`} (${data.steps?.length ?? 0}/${steps.length} steps${data.fallback ? ', CLI fallback' : ''})`,
-        ];
-        if (data.finalObserve?.snapshotText) lines.push(data.finalObserve.snapshotText);
+        const lines = formatWorkflowSummaryLines(data, steps.length);
         return buildToolSuccess({ ok: true, ...data }, lines);
       }
 

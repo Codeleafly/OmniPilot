@@ -59,8 +59,8 @@ Flags / env overrides:
 | `omni_swipe` | no | `true` | Swipe/drag `(x1,y1)->(x2,y2)`, optional `holdStartMs`, `holdEndMs`, `curve`, `jitter`, `human` |
 | `omni_launch` | no | `true` | Launch app by `packageName`, `component`, or desktop `app` (+ `args`) |
 | `omni_open_url` | no | `true` | Open `http://` or `https://` URL (dangerous schemes blocked) |
-| `omni_workflow` | no | `finalObserve:true` | Execute inline `steps`, or `saveAs` / `macro` / `vars` / `listMacros` / `deleteMacro` |
-| `omni_screen_keep_awake` | no (idempotent) | — | Reversible wake-lock lease: `on`, `off`, `status`, optional `timeoutMin` (1..120) |
+| `omni_workflow` | no | `finalObserve:true` | Execute inline `steps`, or `saveAs` / `macro` / `vars` / `listMacros` / `deleteMacro`; text output includes failed step error details & `finalObserve` snapshot |
+| `omni_screen_keep_awake` | no (idempotent) | — | Reversible keep-awake lease: `on`, `off`, `status`, optional `timeoutMin` (1..120); Android reports `mode`: `accessibility_overlay` \| `partial_wakelock` \| `none` |
 | `omni_clipboard` | no | — | `action: "get"` or `action: "set"` with `text` |
 
 ## 3. High-Speed Agent Loop Patterns

@@ -13,7 +13,7 @@ Key fields to inspect:
 - `permissions.mediaProjection: true` — required for Android 8–10 (`< API 30`) screenshots, `--method projection`, and `audio --source internal`.
 - `permissions.imeEnabled` / `permissions.imeActive` — determines full keyboard chord & direct input support.
 - `permissions.storage` — indicates granted `github` All Files or `play` SAF folder access.
-- `screenOn`, `keyguardLocked`, `keepAwake` — also returned in `observe` snapshots. If `keyguardLocked: true`, ask the user to unlock; OmniPilot never bypasses a secure lockscreen.
+- `screenOn`, `keyguardLocked`, `keepAwake` — also returned in `observe` snapshots. Android `keepAwake.mode` reports `accessibility_overlay` (1x1 invisible `FLAG_KEEP_SCREEN_ON` overlay), `partial_wakelock` (fallback when Accessibility isn't bound or overlay fails), or `none`. If `keyguardLocked: true`, ask the user to unlock; OmniPilot never bypasses a secure lockscreen.
 - `windows`, `browser`, and `shell` are unsupported on Android (`ERR_UNSUPPORTED`).
 
 ## 2. Fastest Native Android Loop

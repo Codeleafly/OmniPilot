@@ -260,6 +260,65 @@ export function formatObservationText(obs) {
 }
 
 /**
+ * Formats workflow execution summary lines for both MCP (`omni_workflow`) and CLI (`workflow`).
+ * Includes failed step details (type, error code/message, ambiguous candidate count) when stopped early,
+ * and appends formatted `finalObserve` snapshot text when present.
+ */
+export function formatWorkflowSummaryLines(data = {}, totalSteps = undefined) {
+  const safeData = data && typeof data === 'object' ? data : {};
+  const stepResults = Array.isArray(safeData.steps) ? safeData.steps : [];
+  const total = totalSteps ?? safeData.stepCount ?? stepResults.length;
+  const stoppedAt = safeData.stoppedAt !== undefined ? safeData.stoppedAt : null;
+  const hasStopped = stoppedAt !== null;
+  const completed = hasStopped ? false : Boolean(safeData.completed);
+  const statusText = completed
+    ? 'completed'
+    : (hasStopped ? `stopped at step ${stoppedAt}` : 'stopped');
+
+  const lines = [
+    `Workflow ${statusText} (${stepResults.length}/${total} steps${safeData.fallback ? ', CLI fallback' : ''})`,
+  ];
+
+  if (!completed) {
+    const failedStep = (hasStopped ? stepResults.find((s) => s?.index === stoppedAt) : null)
+      || stepResults.find((s) => s?.status === 'error')
+      || (hasStopped ? stepResults[stoppedAt] : null);
+    if (failedStep) {
+      const failedIdx = failedStep.index ?? stoppedAt ?? '?';
+      const stepType = failedStep.type || 'unknown';
+      const rawErr = failedStep.error;
+      const errObj = rawErr && typeof rawErr === 'object' ? rawErr : {};
+      const errCode = errObj.code || 'ERR_INTERNAL';
+      const errMsg = typeof rawErr === 'string' && rawErr.trim().length > 0
+        ? rawErr
+        : (errObj.message || 'step failed');
+      const candidates = errObj.details?.candidates || errObj.candidates;
+      const candSuffix = errCode === 'ERR_AMBIGUOUS_TARGET' && Array.isArray(candidates)
+        ? ` (${candidates.length} candidates)`
+        : '';
+      lines.push(`Failed step ${failedIdx} (${stepType}) [${errCode}]: ${errMsg}${candSuffix}`);
+    }
+  }
+
+  const finalObs = safeData.finalObserve;
+  if (finalObs && typeof finalObs === 'object' && !Array.isArray(finalObs)) {
+    if (typeof finalObs.snapshotText === 'string' && finalObs.snapshotText.trim().length > 0) {
+      lines.push(finalObs.snapshotText);
+    } else if (
+      Array.isArray(finalObs.elements)
+      || finalObs.diff
+      || finalObs.activePackage
+      || finalObs.activeWindow
+    ) {
+      const formatted = formatObservationText(finalObs);
+      if (formatted) lines.push(formatted);
+    }
+  }
+
+  return lines;
+}
+
+/**
  * Bounded TTL cache for idempotent actionId deduplication (max 128 entries, 5 min TTL).
  */
 export class ActionIdCache {
