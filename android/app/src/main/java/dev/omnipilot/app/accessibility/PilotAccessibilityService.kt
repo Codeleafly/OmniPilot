@@ -6,10 +6,16 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
@@ -79,6 +85,19 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     private val screenshotExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var keepAwakeView: View? = null
+
+    @Volatile
+    private var keepAwakeRequested = false
+
+    @Volatile
+    var isKeepAwakeOverlayAttached = false
+        private set
+
+    private val overlaySyncRunnable = Runnable {
+        applyKeepAwakeOverlayOnMain()
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -87,6 +106,7 @@ class PilotAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        removeKeepAwakeOverlayImmediate()
         if (instance === this) {
             instance = null
         }
@@ -105,12 +125,90 @@ class PilotAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        removeKeepAwakeOverlayImmediate()
         if (instance === this) {
             instance = null
         }
         _isConnected.value = false
         screenshotExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    fun isKeepAwakeOverlayActiveOrPending(): Boolean = isKeepAwakeOverlayAttached || keepAwakeRequested
+
+    fun setKeepAwakeOverlay(enabled: Boolean): Boolean {
+        keepAwakeRequested = enabled
+        mainHandler.removeCallbacks(overlaySyncRunnable)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyKeepAwakeOverlayOnMain()
+        } else {
+            mainHandler.post(overlaySyncRunnable)
+        }
+        return enabled && isKeepAwakeOverlayActiveOrPending()
+    }
+
+    private fun applyKeepAwakeOverlayOnMain() {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        if (wm == null) {
+            keepAwakeRequested = false
+            isKeepAwakeOverlayAttached = false
+            return
+        }
+        if (keepAwakeRequested) {
+            if (keepAwakeView != null) {
+                isKeepAwakeOverlayAttached = true
+                return
+            }
+            val view = View(this).apply {
+                alpha = 0f
+                isClickable = false
+                isFocusable = false
+            }
+            val lp = WindowManager.LayoutParams(
+                1,
+                1,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                alpha = 0f
+                x = 0
+                y = 0
+            }
+            runCatching {
+                wm.addView(view, lp)
+                keepAwakeView = view
+                isKeepAwakeOverlayAttached = true
+            }.onFailure {
+                keepAwakeView = null
+                keepAwakeRequested = false
+                isKeepAwakeOverlayAttached = false
+            }
+        } else {
+            val view = keepAwakeView ?: run {
+                isKeepAwakeOverlayAttached = false
+                return
+            }
+            runCatching {
+                wm.removeViewImmediate(view)
+            }
+            keepAwakeView = null
+            isKeepAwakeOverlayAttached = false
+        }
+    }
+
+    private fun removeKeepAwakeOverlayImmediate() {
+        keepAwakeRequested = false
+        mainHandler.removeCallbacks(overlaySyncRunnable)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyKeepAwakeOverlayOnMain()
+        } else {
+            mainHandler.post(overlaySyncRunnable)
+        }
     }
 
     fun dumpUiTree(includeAll: Boolean): List<UiElementDto> {
@@ -148,6 +246,50 @@ class PilotAccessibilityService : AccessibilityService() {
         if (findFocusNode(root) != null) return true
         val editable = findFirstEditable(root) ?: return false
         return editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+    }
+
+    fun hasFocusedEditable(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val inputFocused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (inputFocused != null && isEditableNode(inputFocused)) return true
+        val a11yFocused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) }.getOrNull()
+        return a11yFocused != null && isEditableNode(a11yFocused)
+    }
+
+    fun isWebViewContext(): Boolean {
+        val pkg = getCurrentPackage()?.lowercase().orEmpty()
+        if (pkg.contains("chrome") ||
+            pkg.contains("chromium") ||
+            pkg.contains("webview") ||
+            pkg.contains("emmx") ||
+            pkg.contains("brave") ||
+            pkg.contains("opera") ||
+            pkg.contains("vivaldi") ||
+            pkg.contains("sbrowser") ||
+            pkg.contains("kiwi")
+        ) {
+            return true
+        }
+        val root = rootInActiveWindow ?: return false
+        var visited = 0
+        fun hasWebView(node: AccessibilityNodeInfo, depth: Int): Boolean {
+            if (depth > 16 || visited >= 120) return false
+            visited++
+            val cls = node.className?.toString()?.lowercase().orEmpty()
+            if (cls.contains("webview")) return true
+            for (i in 0 until node.childCount) {
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                if (hasWebView(child, depth + 1)) return true
+            }
+            return false
+        }
+        return hasWebView(root, 0)
+    }
+
+    private fun isEditableNode(node: AccessibilityNodeInfo): Boolean {
+        if (node.isEditable) return true
+        val cls = node.className?.toString()?.lowercase().orEmpty()
+        return cls.contains("edittext") || cls.contains("textarea")
     }
 
     fun performKeyFallback(combo: KeyCodeMapper.ParsedKeyCombo, action: String = "press"): KeyFallbackResult {

@@ -260,6 +260,57 @@ export function formatObservationText(obs) {
 }
 
 /**
+ * Formats workflow execution summary lines for both MCP (`omni_workflow`) and CLI (`workflow`).
+ * Includes failed step details (type, error code/message, ambiguous candidate count) when stopped early,
+ * and appends formatted `finalObserve` snapshot text when present.
+ */
+export function formatWorkflowSummaryLines(data = {}, totalSteps = undefined) {
+  const stepResults = Array.isArray(data?.steps) ? data.steps : [];
+  const total = totalSteps ?? data?.stepCount ?? stepResults.length;
+  const stoppedAt = data?.stoppedAt !== undefined ? data.stoppedAt : null;
+  const hasStopped = stoppedAt !== null;
+  const completed = hasStopped ? false : Boolean(data?.completed);
+
+  const lines = [
+    `Workflow ${completed ? 'completed' : `stopped at step ${stoppedAt}`} (${stepResults.length}/${total} steps${data?.fallback ? ', CLI fallback' : ''})`,
+  ];
+
+  if (hasStopped) {
+    const failedStep = stepResults.find((s) => s?.index === stoppedAt)
+      || stepResults.find((s) => s?.status === 'error')
+      || stepResults[stoppedAt];
+    if (failedStep) {
+      const stepType = failedStep.type || 'unknown';
+      const errObj = failedStep.error || {};
+      const errCode = errObj.code || 'ERR_INTERNAL';
+      const errMsg = errObj.message || 'step failed';
+      const candidates = errObj.details?.candidates || errObj.candidates;
+      const candSuffix = errCode === 'ERR_AMBIGUOUS_TARGET' && Array.isArray(candidates)
+        ? ` (${candidates.length} candidates)`
+        : '';
+      lines.push(`Failed step ${stoppedAt} (${stepType}) [${errCode}]: ${errMsg}${candSuffix}`);
+    }
+  }
+
+  const finalObs = data?.finalObserve;
+  if (finalObs && typeof finalObs === 'object') {
+    if (typeof finalObs.snapshotText === 'string' && finalObs.snapshotText.trim().length > 0) {
+      lines.push(finalObs.snapshotText);
+    } else if (
+      Array.isArray(finalObs.elements)
+      || finalObs.diff
+      || finalObs.activePackage
+      || finalObs.activeWindow
+    ) {
+      const formatted = formatObservationText(finalObs);
+      if (formatted) lines.push(formatted);
+    }
+  }
+
+  return lines;
+}
+
+/**
  * Bounded TTL cache for idempotent actionId deduplication (max 128 entries, 5 min TTL).
  */
 export class ActionIdCache {

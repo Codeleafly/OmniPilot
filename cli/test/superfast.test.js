@@ -8,6 +8,7 @@ import {
   computeObservationHash,
   diffObservations,
   formatObservationText,
+  formatWorkflowSummaryLines,
   matchSelectorOnElements,
 } from '../src/protocol/observe-utils.js';
 import { ERROR_CODES, ProtocolError, validateCommandParams, validateIpcRequest } from '../src/protocol/schema.js';
@@ -134,4 +135,27 @@ test('applyTemplateVars substitutes placeholders', () => {
   const res = applyTemplateVars({ text: 'Hello {{name}}', nested: ['{{count}}'] }, { name: 'World', count: 3 });
   assert.deepEqual(res, { text: 'Hello World', nested: ['3'] });
   assert.equal(ERROR_CODES.ERR_AMBIGUOUS_TARGET, 'ERR_AMBIGUOUS_TARGET');
+});
+
+test('formatWorkflowSummaryLines includes step error details and formats native finalObserve', () => {
+  const lines = formatWorkflowSummaryLines({
+    completed: false,
+    stoppedAt: 0,
+    steps: [
+      {
+        index: 0,
+        type: 'type_selector',
+        status: 'error',
+        error: { code: ERROR_CODES.ERR_TARGET_NOT_FOUND, message: 'No UI element matched selector.' },
+      },
+    ],
+    finalObserve: {
+      activePackage: 'com.example.app',
+      elements: [{ ref: 'e1', className: 'android.widget.EditText', text: 'Title', editable: true, center: { x: 100, y: 200 } }],
+    },
+  }, 3);
+  assert.equal(lines[0], 'Workflow stopped at step 0 (1/3 steps)');
+  assert.equal(lines[1], 'Failed step 0 (type_selector) [ERR_TARGET_NOT_FOUND]: No UI element matched selector.');
+  assert.match(lines[2], /pkg:com\.example\.app/);
+  assert.match(lines[2], /\[e1\] EditText "Title"/);
 });

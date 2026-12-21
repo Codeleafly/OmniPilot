@@ -472,3 +472,132 @@ test('CLI help reflects --observe on key/scroll/swipe/drag/launch/open-url and m
 
   assert.equal(MCP_TOOLS.length, 18);
 });
+
+test('omni_workflow includes failed step error details and finalObserve snapshot text', async () => {
+  const tmpHome = await makeTempDir();
+  try {
+    const handler = createMcpMessageHandler({
+      stateDir: tmpHome,
+      ipcSend: async (req) => {
+        if (req.action === 'workflow') {
+          const mode = req.params.steps[0]?.selector?.text;
+          if (mode === 'Ambiguous') {
+            return {
+              ok: true,
+              data: {
+                completed: false,
+                stoppedAt: 1,
+                stepCount: 2,
+                steps: [
+                  { index: 0, type: 'tap_selector', status: 'ok', ms: 12 },
+                  {
+                    index: 1,
+                    type: 'tap_selector',
+                    status: 'error',
+                    ms: 15,
+                    error: {
+                      code: ERROR_CODES.ERR_AMBIGUOUS_TARGET,
+                      message: 'Selector matched 2 elements.',
+                      details: {
+                        candidates: [
+                          { ref: 'm1', text: 'Next' },
+                          { ref: 'm2', text: 'Next' },
+                        ],
+                      },
+                    },
+                  },
+                ],
+                finalObserve: {
+                  activePackage: 'com.android.chrome',
+                  elements: [
+                    { ref: 'e1', className: 'android.widget.Button', text: 'Next', center: { x: 200, y: 500 }, clickable: true },
+                  ],
+                },
+              },
+            };
+          }
+          if (mode === 'Snapshot') {
+            return {
+              ok: true,
+              data: {
+                completed: true,
+                stoppedAt: null,
+                stepCount: 1,
+                steps: [{ index: 0, type: 'tap_selector', status: 'ok', ms: 10 }],
+                finalObserve: {
+                  snapshotText: 'pkg:com.demo | hash:abc\n[e1] Button "Done" (500,900) [click]',
+                },
+              },
+            };
+          }
+          return {
+            ok: true,
+            data: {
+              completed: true,
+              stoppedAt: null,
+              stepCount: 1,
+              steps: [{ index: 0, type: 'tap_selector', status: 'ok', ms: 9 }],
+              finalObserve: {
+                activePackage: 'com.native',
+                elements: [
+                  { ref: 'e1', className: 'android.widget.TextView', text: 'Saved', center: { x: 300, y: 400 } },
+                ],
+              },
+            },
+          };
+        }
+        return { ok: false, error: { code: ERROR_CODES.ERR_INTERNAL, message: 'unexpected' } };
+      },
+    });
+
+    const failRes = await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'omni_workflow',
+        arguments: {
+          steps: [
+            { type: 'tap_selector', selector: { text: 'Ambiguous' } },
+            { type: 'tap_selector', selector: { text: 'Next' } },
+          ],
+        },
+      },
+    });
+    assert.equal(failRes.result.isError, false);
+    const failText = failRes.result.content[0].text;
+    assert.match(failText, /Workflow stopped at step 1 \(2\/2 steps\)/);
+    assert.match(failText, /Failed step 1 \(tap_selector\) \[ERR_AMBIGUOUS_TARGET\]: Selector matched 2 elements\. \(2 candidates\)/);
+    assert.match(failText, /pkg:com\.android\.chrome/);
+    assert.match(failText, /\[e1\] Button "Next"/);
+
+    const snapRes = await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'omni_workflow',
+        arguments: { steps: [{ type: 'tap_selector', selector: { text: 'Snapshot' } }] },
+      },
+    });
+    const snapText = snapRes.result.content[0].text;
+    assert.match(snapText, /Workflow completed \(1\/1 steps\)/);
+    assert.match(snapText, /\[e1\] Button "Done"/);
+
+    const nativeRes = await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'omni_workflow',
+        arguments: { steps: [{ type: 'tap_selector', selector: { text: 'Native' } }] },
+      },
+    });
+    const nativeText = nativeRes.result.content[0].text;
+    assert.match(nativeText, /Workflow completed \(1\/1 steps\)/);
+    assert.match(nativeText, /pkg:com\.native/);
+    assert.match(nativeText, /\[e1\] TextView "Saved"/);
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

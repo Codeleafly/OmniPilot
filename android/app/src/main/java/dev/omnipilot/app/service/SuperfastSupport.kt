@@ -7,6 +7,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.omnipilot.app.protocol.BoundsDto
@@ -109,18 +112,84 @@ class ActionIdCache(
 }
 
 /**
- * Reversible session WakeLock lease manager.
+ * Bridge for attaching/removing the invisible 1x1 TYPE_ACCESSIBILITY_OVERLAY keep-awake window.
+ */
+interface KeepAwakeOverlayBridge {
+    fun setEnabled(enabled: Boolean): Boolean
+    fun isAttached(): Boolean
+    fun isActiveOrPending(): Boolean
+}
+
+/**
+ * Pure Kotlin rectangle representation so selector clipping/occlusion logic can be unit tested on JVM.
+ */
+data class IntRect(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    val width: Int get() = right - left
+    val height: Int get() = bottom - top
+
+    fun isValid(minSize: Int = 4): Boolean = width >= minSize && height >= minSize
+
+    fun center(): PointDto = PointDto((left + right) / 2, (top + bottom) / 2)
+
+    fun intersect(other: IntRect): IntRect? {
+        val l = maxOf(left, other.left)
+        val t = maxOf(top, other.top)
+        val r = minOf(right, other.right)
+        val b = minOf(bottom, other.bottom)
+        return if (r > l && b > t) IntRect(l, t, r, b) else null
+    }
+
+    fun overlaps(other: IntRect): Boolean =
+        left < other.right && right > other.left && top < other.bottom && bottom > other.top
+}
+
+internal data class SelectorOccluder(
+    val rect: IntRect,
+    val path: String,
+)
+
+internal data class RawSelectorMatch(
+    val candidate: SelectorCandidate,
+    val rect: IntRect,
+    val isExact: Boolean,
+    val isDirectLabel: Boolean,
+    val path: String,
+)
+
+internal data class ResolvedMatchSet(
+    val matches: List<SelectorCandidate>,
+    val hadOccludedOnly: Boolean,
+)
+
+/**
+ * Reversible session keep-awake lease manager.
+ * Prefers a 1x1 invisible TYPE_ACCESSIBILITY_OVERLAY with FLAG_KEEP_SCREEN_ON (via overlayBridge),
+ * holding a safe PARTIAL_WAKE_LOCK only as backup / when Accessibility isn't bound.
  * Never changes system SCREEN_OFF_TIMEOUT and never bypasses a secure lockscreen.
  */
-class KeepAwakeManager(context: Context) {
+class KeepAwakeManager(
+    context: Context,
+    private val overlayBridge: KeepAwakeOverlayBridge? = null,
+) {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var partialWakeLock: PowerManager.WakeLock? = null
     private val refCount = AtomicInteger(0)
+
     @Volatile
     private var expiresAtMs: Long = 0L
+
+    private val expiryRunnable = Runnable {
+        onLeaseExpired()
+    }
 
     fun isScreenOn(): Boolean = runCatching { powerManager.isInteractive }.getOrDefault(true)
 
@@ -142,20 +211,41 @@ class KeepAwakeManager(context: Context) {
         renewInternal(cappedMin * 60_000L)
     }
 
-    @Suppress("DEPRECATION")
-    private fun renewInternal(durationMs: Long) {
+    @Synchronized
+    fun syncOverlay() {
+        val now = System.currentTimeMillis()
+        val active = refCount.get() > 0 && (expiresAtMs == 0L || now < expiresAtMs)
         runCatching {
-            val wl = wakeLock ?: powerManager.newWakeLock(
-                PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
-                "omnipilot:keep_awake",
+            overlayBridge?.setEnabled(active)
+        }
+    }
+
+    private fun renewInternal(durationMs: Long) {
+        val now = System.currentTimeMillis()
+        expiresAtMs = now + durationMs
+        mainHandler.removeCallbacks(expiryRunnable)
+        mainHandler.postDelayed(expiryRunnable, durationMs)
+        runCatching {
+            overlayBridge?.setEnabled(true)
+        }
+        runCatching {
+            val wl = partialWakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "omnipilot:keep_awake_cpu",
             ).apply {
                 setReferenceCounted(false)
-            }.also { wakeLock = it }
+            }.also { partialWakeLock = it }
             if (wl.isHeld) {
                 wl.release()
             }
             wl.acquire(durationMs)
-            expiresAtMs = System.currentTimeMillis() + durationMs
+        }
+    }
+
+    @Synchronized
+    private fun onLeaseExpired() {
+        if (expiresAtMs > 0L && System.currentTimeMillis() >= expiresAtMs) {
+            releaseAll()
         }
     }
 
@@ -173,22 +263,34 @@ class KeepAwakeManager(context: Context) {
     fun releaseAll() {
         refCount.set(0)
         expiresAtMs = 0L
+        mainHandler.removeCallbacks(expiryRunnable)
         runCatching {
-            wakeLock?.let { if (it.isHeld) it.release() }
+            overlayBridge?.setEnabled(false)
+        }
+        runCatching {
+            partialWakeLock?.let { if (it.isHeld) it.release() }
         }
     }
 
     @Synchronized
     fun status(): JsonObject {
         val now = System.currentTimeMillis()
-        val active = refCount.get() > 0 && wakeLock?.isHeld == true && (expiresAtMs == 0L || now < expiresAtMs)
-        if (!active && refCount.get() > 0 && expiresAtMs > 0L && now >= expiresAtMs) {
-            refCount.set(0)
-            expiresAtMs = 0L
+        if (refCount.get() > 0 && expiresAtMs > 0L && now >= expiresAtMs) {
+            releaseAll()
+        }
+        val overlayActive = overlayBridge?.let { it.isAttached() || it.isActiveOrPending() } == true
+        val wlHeld = partialWakeLock?.isHeld == true
+        val notExpired = expiresAtMs == 0L || now < expiresAtMs
+        val active = refCount.get() > 0 && notExpired && (overlayActive || wlHeld)
+        val mode = when {
+            active && overlayActive -> "accessibility_overlay"
+            active -> "partial_wakelock"
+            else -> "none"
         }
         return buildJsonObject {
             put("active", active)
             put("supported", true)
+            put("mode", mode)
             put("leaseCount", refCount.get())
             if (active && expiresAtMs > 0L) {
                 put("expiresAt", Instant.ofEpochMilli(expiresAtMs).toString())
@@ -275,9 +377,154 @@ object SuperfastSupport {
         return arr to refMap
     }
 
+    internal fun isSameOrRelatedPath(pathA: String, pathB: String): Boolean {
+        if (pathA == pathB) return true
+        return pathA.startsWith("$pathB/") || pathB.startsWith("$pathA/")
+    }
+
+    internal fun clipToVisibleBounds(nodeRect: IntRect, rootRect: IntRect?, minSize: Int = 4): IntRect? {
+        val clipped = if (rootRect != null && rootRect.isValid(minSize = 1)) {
+            nodeRect.intersect(rootRect) ?: return null
+        } else {
+            nodeRect
+        }
+        return if (clipped.isValid(minSize = minSize)) clipped else null
+    }
+
+    internal fun adjustBoundsForOccluders(
+        candidateRect: IntRect,
+        occluders: List<IntRect>,
+        minSize: Int = 4,
+    ): IntRect? {
+        var current = candidateRect
+        for (occ in occluders) {
+            if (!current.overlaps(occ)) continue
+            current = when {
+                occ.top <= current.top && occ.bottom >= current.bottom -> return null
+                occ.top > current.top && occ.bottom >= current.bottom ->
+                    current.copy(bottom = occ.top)
+                occ.top <= current.top && occ.bottom < current.bottom ->
+                    current.copy(top = occ.bottom)
+                else -> {
+                    val aboveHeight = occ.top - current.top
+                    val belowHeight = current.bottom - occ.bottom
+                    if (aboveHeight >= belowHeight) {
+                        current.copy(bottom = occ.top)
+                    } else {
+                        current.copy(top = occ.bottom)
+                    }
+                }
+            }
+            if (!current.isValid(minSize = minSize)) return null
+        }
+        return current
+    }
+
+    internal fun selectBestMatches(
+        rawMatches: List<RawSelectorMatch>,
+        occluders: List<SelectorOccluder>,
+        contains: Boolean,
+    ): ResolvedMatchSet {
+        if (rawMatches.isEmpty()) return ResolvedMatchSet(emptyList(), hadOccludedOnly = false)
+
+        val exactPool = rawMatches.filter { it.isExact }
+        val pool = if (contains) {
+            rawMatches
+        } else if (exactPool.isNotEmpty()) {
+            exactPool
+        } else {
+            rawMatches
+        }
+
+        // Deduplicate wrapper + child matches pointing to the exact same clickable bounds,
+        // preferring direct label matches over synthesized child-label matches.
+        val deduped = LinkedHashMap<IntRect, RawSelectorMatch>()
+        for (m in pool) {
+            val prev = deduped[m.rect]
+            if (prev == null ||
+                (!prev.isExact && m.isExact) ||
+                (prev.isExact == m.isExact && !prev.isDirectLabel && m.isDirectLabel)
+            ) {
+                deduped[m.rect] = m
+            }
+        }
+
+        val visible = mutableListOf<SelectorCandidate>()
+        for (m in deduped.values) {
+            val relevant = occluders
+                .filter { occ -> !isSameOrRelatedPath(m.path, occ.path) && m.rect.overlaps(occ.rect) }
+                .map { it.rect }
+            if (relevant.isEmpty()) {
+                visible.add(m.candidate.copy(center = m.rect.center()))
+            } else {
+                val safeRect = adjustBoundsForOccluders(m.rect, relevant, minSize = 4)
+                if (safeRect != null) {
+                    visible.add(m.candidate.copy(center = safeRect.center()))
+                }
+            }
+        }
+
+        return if (visible.isEmpty() && deduped.isNotEmpty()) {
+            ResolvedMatchSet(emptyList(), hadOccludedOnly = true)
+        } else {
+            ResolvedMatchSet(visible, hadOccludedOnly = false)
+        }
+    }
+
+    private fun isButtonLikeClass(className: String): Boolean {
+        val lc = className.lowercase()
+        return lc.endsWith(".button") ||
+            lc == "button" ||
+            lc.endsWith(".imagebutton") ||
+            lc.endsWith(".floatingactionbutton")
+    }
+
+    private fun isControlWrapperClass(className: String): Boolean {
+        val lc = className.lowercase()
+        return lc.contains("radio") ||
+            lc.contains("button") ||
+            lc.contains("checkbox") ||
+            lc.contains("switch") ||
+            lc.contains("chip") ||
+            lc.contains("tab")
+    }
+
+    private fun readTooltipText(node: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return ""
+        return runCatching { node.tooltipText?.toString()?.trim().orEmpty() }.getOrDefault("")
+    }
+
+    private fun collectDescendantText(node: AccessibilityNodeInfo, maxDepth: Int = 3, maxNodes: Int = 12): String {
+        val parts = mutableListOf<String>()
+        var visited = 0
+        fun walk(cur: AccessibilityNodeInfo, depth: Int) {
+            if (depth > maxDepth || visited >= maxNodes) return
+            for (i in 0 until cur.childCount) {
+                if (visited >= maxNodes) return
+                val child = runCatching { cur.getChild(i) }.getOrNull() ?: continue
+                visited++
+                if (child.isVisibleToUser) {
+                    val ct = child.text?.toString()?.trim().orEmpty()
+                    if (ct.isNotBlank()) {
+                        parts.add(ct)
+                    } else {
+                        val cd = child.contentDescription?.toString()?.trim().orEmpty()
+                        if (cd.isNotBlank()) parts.add(cd)
+                    }
+                    walk(child, depth + 1)
+                }
+            }
+        }
+        walk(node, 1)
+        return parts.distinct().joinToString(" ").trim()
+    }
+
     /**
      * Resolves a semantic selector against the live AccessibilityNodeInfo tree.
-     * Climbs to the nearest clickable ancestor so tapping a child label hits its clickable container!
+     * - Supports tooltipText (API 28+) and shallow child text labels on empty clickable radio/button wrappers.
+     * - Clips candidate bounds against the root window bounds (skipping offscreen or < 4px slivers).
+     * - Adjusts or skips candidates occluded by unrelated bottom-docked footer buttons.
+     * - Climbs to the nearest clickable ancestor so tapping a child label hits its clickable container.
      */
     fun resolveSelectorOnTree(
         root: AccessibilityNodeInfo?,
@@ -294,17 +541,54 @@ object SuperfastSupport {
         }
         if (root == null) return SelectorResolveResult.NotFound("No active accessibility window root.")
 
-        val exact = mutableListOf<SelectorCandidate>()
-        val partial = mutableListOf<SelectorCandidate>()
+        val rootBoundsRaw = Rect()
+        root.getBoundsInScreen(rootBoundsRaw)
+        val rootRect = IntRect(
+            rootBoundsRaw.left,
+            rootBoundsRaw.top,
+            rootBoundsRaw.right,
+            rootBoundsRaw.bottom,
+        ).takeIf { it.isValid(minSize = 1) }
+
+        val rawMatches = mutableListOf<RawSelectorMatch>()
+        val footerOccluders = mutableListOf<SelectorOccluder>()
         var seq = 0
 
-        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+        fun visit(node: AccessibilityNodeInfo, depth: Int, path: String) {
             if (depth > 80 || seq >= 1500) return
             if (node.isVisibleToUser) {
-                val t = node.text?.toString()?.trim().orEmpty()
-                val d = node.contentDescription?.toString()?.trim().orEmpty()
+                val directText = node.text?.toString()?.trim().orEmpty()
+                val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
+                val tooltip = readTooltipText(node)
                 val r = node.viewIdResourceName.orEmpty()
                 val c = node.className?.toString().orEmpty()
+
+                val nodeRectRaw = Rect()
+                node.getBoundsInScreen(nodeRectRaw)
+                val nodeVisibleRect = clipToVisibleBounds(
+                    IntRect(nodeRectRaw.left, nodeRectRaw.top, nodeRectRaw.right, nodeRectRaw.bottom),
+                    rootRect,
+                    minSize = 4,
+                )
+
+                // Track generic bottom-docked clickable buttons (sticky footer / dialog action bars)
+                if (rootRect != null && nodeVisibleRect != null && node.isClickable && isButtonLikeClass(c)) {
+                    val footerTopThreshold = rootRect.top + (rootRect.height * 0.72).toInt()
+                    val maxFooterBtnHeight = (rootRect.height * 0.22).toInt()
+                    if (nodeVisibleRect.top >= footerTopThreshold && nodeVisibleRect.height <= maxFooterBtnHeight) {
+                        footerOccluders.add(SelectorOccluder(nodeVisibleRect, path))
+                    }
+                }
+
+                val isWrapper = node.isClickable || node.isCheckable || isControlWrapperClass(c)
+                val synthesizedText = if (directText.isBlank() && isWrapper && selector.text != null) {
+                    collectDescendantText(node)
+                } else {
+                    ""
+                }
+                val t = directText.ifBlank { synthesizedText }
+                val d = rawDesc.ifBlank { tooltip }
+                val isDirectLabel = directText.isNotBlank() || rawDesc.isNotBlank() || tooltip.isNotBlank()
 
                 var isExact = true
                 var isContains = true
@@ -336,19 +620,28 @@ object SuperfastSupport {
                 if ((isExact && !selector.contains) || isContains) {
                     // Climb to nearest clickable ancestor if this node is non-clickable
                     var targetNode: AccessibilityNodeInfo = node
+                    var targetPath = path
                     var climb: AccessibilityNodeInfo? = node
+                    var climbPath = path
                     var hops = 0
                     while (climb != null && hops < 6) {
                         if (climb.isClickable) {
                             targetNode = climb
+                            targetPath = climbPath
                             break
                         }
                         climb = climb.parent
+                        climbPath = climbPath.substringBeforeLast('/', missingDelimiterValue = "")
                         hops++
                     }
-                    val rect = Rect()
-                    targetNode.getBoundsInScreen(rect)
-                    if (rect.width() > 0 && rect.height() > 0) {
+                    val targetRectRaw = Rect()
+                    targetNode.getBoundsInScreen(targetRectRaw)
+                    val targetVisibleRect = clipToVisibleBounds(
+                        IntRect(targetRectRaw.left, targetRectRaw.top, targetRectRaw.right, targetRectRaw.bottom),
+                        rootRect,
+                        minSize = 4,
+                    )
+                    if (targetVisibleRect != null) {
                         seq++
                         val cand = SelectorCandidate(
                             ref = "m$seq",
@@ -356,22 +649,36 @@ object SuperfastSupport {
                             contentDesc = d,
                             resourceId = r,
                             className = c,
-                            center = PointDto((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2),
+                            center = targetVisibleRect.center(),
                         )
-                        if (isExact && !selector.contains) exact.add(cand) else partial.add(cand)
+                        rawMatches.add(
+                            RawSelectorMatch(
+                                candidate = cand,
+                                rect = targetVisibleRect,
+                                isExact = isExact && !selector.contains,
+                                isDirectLabel = isDirectLabel,
+                                path = targetPath.ifBlank { path },
+                            ),
+                        )
                     }
                 }
             }
             for (i in 0 until node.childCount) {
                 val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
-                visit(child, depth + 1)
+                visit(child, depth + 1, "$path/$i")
             }
         }
 
-        visit(root, 0)
-        val matches = if (selector.contains) partial else if (exact.isNotEmpty()) exact else partial
+        visit(root, 0, "0")
+        val resolved = selectBestMatches(rawMatches, footerOccluders, selector.contains)
+        val matches = resolved.matches
         if (matches.isEmpty()) {
-            return SelectorResolveResult.NotFound("No UI element matched selector.")
+            val reason = if (resolved.hadOccludedOnly) {
+                "Matched UI element(s) are occluded by a sticky footer or overlay."
+            } else {
+                "No UI element matched selector."
+            }
+            return SelectorResolveResult.NotFound(reason)
         }
         selector.nth?.let { idx ->
             return if (idx in matches.indices) {
