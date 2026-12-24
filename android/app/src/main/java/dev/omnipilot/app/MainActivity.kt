@@ -12,15 +12,22 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import dev.omnipilot.app.accessibility.PilotAccessibilityService
 import dev.omnipilot.app.capture.ScreenCaptureManager
@@ -63,17 +70,21 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("omnipilot_ui", Context.MODE_PRIVATE)
         urlInput = prefs.getString("last_url", "").orEmpty()
         allowInsecureWs = prefs.getBoolean("allow_insecure_ws", false)
+        SafetyGate.setConfirmSensitiveActions(prefs.getBoolean("confirm_sensitive", true))
+        SafetyGate.setIncludeNonInteractiveNodes(prefs.getBoolean("include_all_nodes", false))
         refreshPermissions()
 
         setContent {
             OmniPilotTheme {
                 val connStatus by PilotForegroundService.connectionStatus.collectAsState()
                 val isPaused by SafetyGate.isPaused.collectAsState()
+                val keepAwakeMode by PilotForegroundService.keepAwakeMode.collectAsState()
                 val accConnected by PilotAccessibilityService.isConnected.collectAsState()
                 val imeServiceActive by OmniPilotImeService.isImeActive.collectAsState()
                 val projGranted by ScreenCaptureManager.hasProjection.collectAsState()
@@ -86,15 +97,29 @@ class MainActivity : ComponentActivity() {
                     val confirm = pendingConfirm!!
                     AlertDialog(
                         onDismissRequest = { SafetyGate.resolveConfirmation(confirm.id, false) },
+                        shape = RoundedCornerShape(24.dp),
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_shield),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
                         title = { Text("Confirm: ${confirm.actionTitle}") },
                         text = { Text(confirm.description) },
                         confirmButton = {
-                            Button(onClick = { SafetyGate.resolveConfirmation(confirm.id, true) }) {
+                            Button(
+                                onClick = { SafetyGate.resolveConfirmation(confirm.id, true) },
+                                shape = CircleShape,
+                            ) {
                                 Text("Allow")
                             }
                         },
                         dismissButton = {
-                            OutlinedButton(onClick = { SafetyGate.resolveConfirmation(confirm.id, false) }) {
+                            FilledTonalButton(
+                                onClick = { SafetyGate.resolveConfirmation(confirm.id, false) },
+                                shape = CircleShape,
+                            ) {
                                 Text("Deny")
                             }
                         },
@@ -116,6 +141,10 @@ class MainActivity : ComponentActivity() {
                             prefs.edit().putString("last_url", pasted).apply()
                         }
                     },
+                    onClearUrl = {
+                        urlInput = ""
+                        prefs.edit().putString("last_url", "").apply()
+                    },
                     allowInsecureWs = allowInsecureWs,
                     onAllowInsecureWsChange = {
                         allowInsecureWs = it
@@ -123,12 +152,14 @@ class MainActivity : ComponentActivity() {
                     },
                     connectionStatus = connStatus,
                     isPaused = isPaused,
+                    keepAwakeMode = keepAwakeMode,
                     onConnect = {
                         ensureBasePermissions()
                         PilotForegroundService.startConnect(this, urlInput, allowInsecureWs)
                     },
                     onDisconnect = { PilotForegroundService.sendDisconnect(this) },
                     onTogglePause = { PilotForegroundService.sendTogglePause(this) },
+                    onDismissError = { PilotForegroundService.clearConnectionError() },
                     accessibilityGranted = accConnected,
                     onGrantAccessibility = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -166,10 +197,17 @@ class MainActivity : ComponentActivity() {
                         OmniPilotImeService.openImeSettings(this)
                     },
                     confirmSensitive = confirmSensitive,
-                    onConfirmSensitiveChange = { SafetyGate.setConfirmSensitiveActions(it) },
+                    onConfirmSensitiveChange = {
+                        SafetyGate.setConfirmSensitiveActions(it)
+                        prefs.edit().putBoolean("confirm_sensitive", it).apply()
+                    },
                     includeAllNodes = includeAllNodes,
-                    onIncludeAllNodesChange = { SafetyGate.setIncludeNonInteractiveNodes(it) },
+                    onIncludeAllNodesChange = {
+                        SafetyGate.setIncludeNonInteractiveNodes(it)
+                        prefs.edit().putBoolean("include_all_nodes", it).apply()
+                    },
                     recentLogs = recentLogs,
+                    onClearLogs = { SafetyGate.clearLogs() },
                 )
             }
         }

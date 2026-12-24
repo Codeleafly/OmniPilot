@@ -8,9 +8,13 @@ const els = {
   allowBtn: document.getElementById('allowBtn'),
   denyBtn: document.getElementById('denyBtn'),
   connectUrlInput: document.getElementById('connectUrlInput'),
+  urlSchemeHint: document.getElementById('urlSchemeHint'),
+  clearUrlBtn: document.getElementById('clearUrlBtn'),
   pasteBtn: document.getElementById('pasteBtn'),
   allowInsecureWs: document.getElementById('allowInsecureWs'),
+  errorBannerWrap: document.getElementById('errorBannerWrap'),
   errorBanner: document.getElementById('errorBanner'),
+  dismissErrorBtn: document.getElementById('dismissErrorBtn'),
   disconnectedActions: document.getElementById('disconnectedActions'),
   connectedActions: document.getElementById('connectedActions'),
   connectBtn: document.getElementById('connectBtn'),
@@ -23,10 +27,13 @@ const els = {
   confirmSensitive: document.getElementById('confirmSensitive'),
   allowEval: document.getElementById('allowEval'),
   includeAllNodes: document.getElementById('includeAllNodes'),
+  logsCountBadge: document.getElementById('logsCountBadge'),
+  clearLogsBtn: document.getElementById('clearLogsBtn'),
   logsContainer: document.getElementById('logsContainer'),
 };
 
 let currentPendingId = null;
+let urlSaveTimer = null;
 
 function sendPopupAction(type, payload = {}) {
   return new Promise((resolve) => {
@@ -38,6 +45,37 @@ function sendPopupAction(type, payload = {}) {
       resolve(res || { ok: false, error: 'Empty response from background service worker.' });
     });
   });
+}
+
+function updateUrlIndicators(value) {
+  const raw = (value || '').trim().toLowerCase();
+  if (els.clearUrlBtn) {
+    els.clearUrlBtn.classList.toggle('hidden', raw.length === 0);
+  }
+  if (!els.urlSchemeHint) return;
+  if (!raw) {
+    els.urlSchemeHint.textContent = 'wss:// or ws://';
+    els.urlSchemeHint.className = 'scheme-badge scheme-empty';
+  } else if (raw.startsWith('wss://') || raw.startsWith('https://')) {
+    els.urlSchemeHint.textContent = 'TLS wss://';
+    els.urlSchemeHint.className = 'scheme-badge scheme-wss';
+  } else if (raw.startsWith('ws://') || raw.startsWith('http://')) {
+    els.urlSchemeHint.textContent = 'Insecure ws://';
+    els.urlSchemeHint.className = 'scheme-badge scheme-ws';
+  } else {
+    els.urlSchemeHint.textContent = 'Invalid URL';
+    els.urlSchemeHint.className = 'scheme-badge scheme-invalid';
+  }
+}
+
+function setErrorBanner(message) {
+  const hasMsg = Boolean(message);
+  els.errorBanner.textContent = message || '';
+  if (els.errorBannerWrap) {
+    els.errorBannerWrap.classList.toggle('hidden', !hasMsg);
+  } else {
+    els.errorBanner.classList.toggle('hidden', !hasMsg);
+  }
 }
 
 function renderStatus(state) {
@@ -66,8 +104,17 @@ function renderStatus(state) {
 }
 
 function renderLogs(logs) {
+  const list = Array.isArray(logs) ? logs : [];
+  if (els.logsCountBadge) {
+    els.logsCountBadge.textContent = String(list.length);
+    els.logsCountBadge.classList.toggle('hidden', list.length === 0);
+  }
+  if (els.clearLogsBtn) {
+    els.clearLogsBtn.classList.toggle('hidden', list.length === 0);
+  }
+
   els.logsContainer.textContent = '';
-  if (!Array.isArray(logs) || logs.length === 0) {
+  if (list.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-logs';
     empty.textContent = 'No remote commands executed yet.';
@@ -75,7 +122,7 @@ function renderLogs(logs) {
     return;
   }
 
-  for (const entry of logs.slice(0, 10)) {
+  for (const entry of list.slice(0, 12)) {
     const row = document.createElement('div');
     row.className = 'log-item';
 
@@ -84,8 +131,8 @@ function renderLogs(logs) {
     left.textContent = `${entry.timestamp}  ${entry.summary}`;
 
     const right = document.createElement('span');
-    right.className = entry.ok ? 'log-ok' : 'log-err';
-    right.textContent = entry.ok ? '[OK]' : '[ERR]';
+    right.className = entry.ok ? 'log-badge log-ok' : 'log-badge log-err';
+    right.textContent = entry.ok ? 'OK' : 'ERR';
 
     row.appendChild(left);
     row.appendChild(right);
@@ -102,25 +149,21 @@ function renderState(state) {
   if (document.activeElement !== els.connectUrlInput && typeof state.connectUrl === 'string') {
     els.connectUrlInput.value = state.connectUrl;
   }
+  updateUrlIndicators(els.connectUrlInput.value);
+
   els.allowInsecureWs.checked = Boolean(state.allowInsecureWs);
   els.confirmSensitive.checked = Boolean(state.confirmSensitive);
   els.allowEval.checked = Boolean(state.allowEval);
   els.includeAllNodes.checked = Boolean(state.includeAllNodes);
 
-  if (state.lastError) {
-    els.errorBanner.textContent = state.lastError;
-    els.errorBanner.classList.remove('hidden');
-  } else {
-    els.errorBanner.textContent = '';
-    els.errorBanner.classList.add('hidden');
-  }
+  setErrorBanner(state.lastError || '');
 
   const isActive = state.connectionState !== 'disconnected';
   els.disconnectedActions.classList.toggle('hidden', isActive);
   els.connectedActions.classList.toggle('hidden', !isActive);
 
-  els.pauseBtn.textContent = state.paused ? 'Resume Control' : 'Pause Control';
-  els.pauseBtn.className = state.paused ? 'btn btn-amber' : 'btn btn-outline';
+  els.pauseBtn.textContent = state.paused ? 'Resume' : 'Pause';
+  els.pauseBtn.className = state.paused ? 'btn btn-amber' : 'btn btn-tonal';
 
   els.deviceNameText.textContent = state.deviceName || 'Browser';
   if (state.activeTab) {
@@ -146,31 +189,70 @@ function renderState(state) {
   renderLogs(state.recentLogs);
 }
 
-function showLocalError(message) {
-  if (!message) {
-    els.errorBanner.classList.add('hidden');
-    return;
+function flushUrlSave() {
+  if (urlSaveTimer) {
+    clearTimeout(urlSaveTimer);
+    urlSaveTimer = null;
   }
-  els.errorBanner.textContent = message;
-  els.errorBanner.classList.remove('hidden');
+  return sendPopupAction('omnipilot_popup_update_settings', {
+    connectUrl: els.connectUrlInput.value,
+  });
 }
 
 els.connectUrlInput.addEventListener('input', () => {
-  sendPopupAction('omnipilot_popup_update_settings', { connectUrl: els.connectUrlInput.value });
+  updateUrlIndicators(els.connectUrlInput.value);
+  if (urlSaveTimer) clearTimeout(urlSaveTimer);
+  urlSaveTimer = setTimeout(() => {
+    urlSaveTimer = null;
+    sendPopupAction('omnipilot_popup_update_settings', {
+      connectUrl: els.connectUrlInput.value,
+    });
+  }, 150);
 });
+
+els.connectUrlInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !els.disconnectedActions.classList.contains('hidden')) {
+    els.connectBtn.click();
+  }
+});
+
+if (els.clearUrlBtn) {
+  els.clearUrlBtn.addEventListener('click', async () => {
+    els.connectUrlInput.value = '';
+    updateUrlIndicators('');
+    const res = await flushUrlSave();
+    if (res.ok) renderState(res.state);
+    els.connectUrlInput.focus();
+  });
+}
 
 els.pasteBtn.addEventListener('click', async () => {
   try {
     const pasted = (await navigator.clipboard.readText()).trim();
     if (pasted) {
       els.connectUrlInput.value = pasted;
-      const res = await sendPopupAction('omnipilot_popup_update_settings', { connectUrl: pasted });
+      updateUrlIndicators(pasted);
+      const res = await flushUrlSave();
       if (res.ok) renderState(res.state);
     }
   } catch (err) {
-    showLocalError(`Clipboard read failed: ${err?.message || err}`);
+    setErrorBanner(`Clipboard read failed: ${err?.message || err}`);
   }
 });
+
+if (els.dismissErrorBtn) {
+  els.dismissErrorBtn.addEventListener('click', async () => {
+    setErrorBanner('');
+    await sendPopupAction('omnipilot_popup_clear_error');
+  });
+}
+
+if (els.clearLogsBtn) {
+  els.clearLogsBtn.addEventListener('click', async () => {
+    const res = await sendPopupAction('omnipilot_popup_clear_logs');
+    if (res.ok) renderState(res.state);
+  });
+}
 
 els.allowInsecureWs.addEventListener('change', async () => {
   const res = await sendPopupAction('omnipilot_popup_update_settings', {
@@ -201,14 +283,15 @@ els.includeAllNodes.addEventListener('change', async () => {
 });
 
 els.connectBtn.addEventListener('click', async () => {
-  showLocalError('');
+  setErrorBanner('');
+  await flushUrlSave();
   const res = await sendPopupAction('omnipilot_popup_connect', {
-    url: els.connectUrlInput.value,
+    url: els.connectUrlInput.value.trim(),
   });
   if (res.ok) {
     renderState(res.state);
   } else {
-    showLocalError(res.error);
+    setErrorBanner(res.error);
   }
 });
 
@@ -248,6 +331,6 @@ sendPopupAction('omnipilot_popup_get_state').then((res) => {
   if (res.ok) {
     renderState(res.state);
   } else {
-    showLocalError(res.error);
+    setErrorBanner(res.error);
   }
 });

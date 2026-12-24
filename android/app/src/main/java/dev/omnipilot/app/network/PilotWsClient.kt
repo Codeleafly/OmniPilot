@@ -101,6 +101,12 @@ class PilotWsClient(
     private var sessionSecret: String? = null
     private var reconnectAttempt = 0
     private var reconnectJob: Job? = null
+    @Volatile
+    private var authSentAtNanos: Long = 0L
+
+    fun clearError() {
+        _status.value = _status.value.copy(errorMessage = null)
+    }
 
     private val incomingChunks = ConcurrentHashMap<String, MutableMap<Int, ByteArray>>()
     private val incomingTotals = ConcurrentHashMap<String, Int>()
@@ -316,6 +322,7 @@ class PilotWsClient(
                     capabilities = Capabilities.android(imeActive = imeActive),
                     hmac = hmac,
                 )
+                authSentAtNanos = System.nanoTime()
                 ws.send(ProtocolJson.json.encodeToString(reply))
             }
 
@@ -326,11 +333,17 @@ class PilotWsClient(
                     sessionSecret = HmacAuth.deriveSessionSecret(token)
                     pairingSecret = null
                 }
+                val rttMs = if (authSentAtNanos > 0L) {
+                    ((System.nanoTime() - authSentAtNanos) / 1_000_000L).coerceAtLeast(1L)
+                } else {
+                    null
+                }
+                authSentAtNanos = 0L
                 reconnectAttempt = 0
                 _status.value = ConnectionUiStatus(
                     state = ConnectionState.CONNECTED,
                     host = hostLabel,
-                    latencyMs = 0L,
+                    latencyMs = rttMs,
                 )
             }
 

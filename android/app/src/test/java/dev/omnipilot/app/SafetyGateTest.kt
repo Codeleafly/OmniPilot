@@ -84,4 +84,14 @@ class SafetyGateTest {
         assertFalse(waiting.await())
         assertTrue(testScheduler.currentTime < 500L)
     }
+
+    @Test
+    fun clearLogs_emptiesRecentLogEntries() {
+        SafetyGate.clearLogs()
+        SafetyGate.recordLog("tap", true)
+        SafetyGate.recordLog("type", false)
+        assertTrue(SafetyGate.recentLogs.value.size == 2)
+        SafetyGate.clearLogs()
+        assertTrue(SafetyGate.recentLogs.value.isEmpty())
+    }
 }
