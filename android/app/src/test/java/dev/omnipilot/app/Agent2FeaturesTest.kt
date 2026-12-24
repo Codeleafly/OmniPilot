@@ -60,6 +60,7 @@ class Agent2FeaturesTest {
     @Test
     fun observationHashReflectsCheckedFocusedAndEnabledState() {
         val base = UiElementDto(
+            index = 0,
             text = "Toggle",
             contentDesc = "",
             resourceId = "id/toggle",
@@ -67,6 +68,7 @@ class Agent2FeaturesTest {
             bounds = BoundsDto(0, 0, 100, 50),
             center = PointDto(50, 25),
             clickable = true,
+            longClickable = false,
             editable = false,
             scrollable = false,
             checkable = true,
