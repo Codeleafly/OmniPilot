@@ -67,7 +67,60 @@ export class PilotWsServer extends EventEmitter {
     this.pendingCommands = new Map();
     this.observeCache = new ObserveCache();
     this.actionIdCache = new ActionIdCache();
+    this.actionHistory = [];
+    this.maxHistoryEntries = 200;
     this.heartbeatTimer = null;
+  }
+
+  recordHistoryEvent(event) {
+    if (!event || typeof event.action !== 'string') return;
+    if (event.action === 'device_info' || event.action === 'action_status') return;
+    this.actionHistory.push({
+      ts: new Date().toISOString(),
+      deviceId: event.deviceId || null,
+      action: event.action,
+      params: event.params || {},
+      ok: Boolean(event.ok),
+    });
+    while (this.actionHistory.length > this.maxHistoryEntries) {
+      this.actionHistory.shift();
+    }
+  }
+
+  getActionHistory({ limit = 50, clear = false } = {}) {
+    const safeLimit = Math.max(1, Math.min(this.maxHistoryEntries, Number(limit) || 50));
+    const slice = this.actionHistory.slice(-safeLimit);
+    if (clear) this.actionHistory = [];
+    return slice;
+  }
+
+  waitForObserveUpdate(target = null, prevHash = null, timeoutMs = 5000) {
+    const dev = this.getConnectedDevice(target);
+    const current = dev ? this.observeCache.latest(dev.deviceId) : null;
+    if (current && prevHash && current.hash && current.hash !== prevHash) {
+      return Promise.resolve({ changed: true, snapshot: current });
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      const onUpdate = (payload) => {
+        if (done) return;
+        if (dev && payload.deviceId !== dev.deviceId) return;
+        if (!prevHash || payload.snapshot?.hash !== prevHash) {
+          done = true;
+          clearTimeout(timer);
+          this.off('observe_update', onUpdate);
+          resolve({ changed: true, snapshot: payload.snapshot });
+        }
+      };
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        this.off('observe_update', onUpdate);
+        resolve({ changed: false, snapshot: dev ? this.observeCache.latest(dev.deviceId) : null });
+      }, Math.max(50, Math.min(30_000, timeoutMs)));
+      timer.unref?.();
+      this.on('observe_update', onUpdate);
+    });
   }
 
   getActionStatus(actionId) {
@@ -105,6 +158,7 @@ export class PilotWsServer extends EventEmitter {
   recordObservation(deviceId, snapshot) {
     if (!deviceId || !snapshot) return;
     this.observeCache.record(deviceId, snapshot);
+    this.emit('observe_update', { deviceId, snapshot });
   }
 
   async start() {
@@ -364,6 +418,12 @@ export class PilotWsServer extends EventEmitter {
               error: res.ok ? null : (res.error ?? null),
             });
           }
+          this.recordHistoryEvent({
+            deviceId: session.deviceId,
+            action: command,
+            params,
+            ok: res.ok,
+          });
           if (res.ok && (command === 'observe' || command === 'ui_tree') && Array.isArray(res.data?.elements)) {
             const compacted = compactElements(res.data.elements, {
               compact: command === 'observe' ? (params.compact !== false) : false,

@@ -13,6 +13,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.omnipilot.app.protocol.BoundsDto
+import dev.omnipilot.app.protocol.GestureStrokeSpec
 import dev.omnipilot.app.protocol.PointDto
 import dev.omnipilot.app.protocol.ProtocolJson
 import dev.omnipilot.app.protocol.UiElementDto
@@ -24,7 +25,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
@@ -326,9 +329,13 @@ object SuperfastSupport {
                 .append(el.text).append('|')
                 .append(el.contentDesc).append('|')
                 .append(el.resourceId).append('|')
+                .append(el.className).append('|')
                 .append(el.center.x).append(',').append(el.center.y).append('|')
                 .append(if (el.clickable) '1' else '0')
                 .append(if (el.editable) '1' else '0')
+                .append(if (el.checked) '1' else '0')
+                .append(if (el.focused) '1' else '0')
+                .append(if (el.enabled) '1' else '0')
         }
         val digest = MessageDigest.getInstance("SHA-1").digest(sb.toString().toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
@@ -860,5 +867,104 @@ object SuperfastSupport {
                 put("frameCount", bitmaps.size)
             },
         )
+    }
+
+    /**
+     * Parses a `draw` command's `strokes` JSON array into batched GestureStrokeSpec chunks
+     * ready for native AccessibilityService dispatch with zero LLM round-trip per stroke.
+     */
+    fun parseDrawStrokes(params: JsonObject): List<GestureStrokeSpec> {
+        val arr = params["strokes"] as? JsonArray
+            ?: throw IllegalArgumentException("draw requires non-empty 'strokes' array.")
+        if (arr.isEmpty()) throw IllegalArgumentException("draw 'strokes' array must not be empty.")
+        if (arr.size > 2000) throw IllegalArgumentException("draw supports at most 2000 strokes per call.")
+        val out = ArrayList<GestureStrokeSpec>(arr.size)
+        for (raw in arr) {
+            val obj = raw as? JsonObject ?: continue
+            val ptsArr = obj["points"] as? JsonArray ?: continue
+            val pts = ArrayList<List<Float>>(ptsArr.size)
+            for (pEl in ptsArr) {
+                val pair = pEl as? JsonArray ?: continue
+                if (pair.size < 2) continue
+                val x = pair[0].jsonPrimitive.floatOrNull ?: continue
+                val y = pair[1].jsonPrimitive.floatOrNull ?: continue
+                pts.add(listOf(x.coerceIn(0f, 100_000f), y.coerceIn(0f, 100_000f)))
+            }
+            if (pts.isEmpty()) continue
+            val dur = (obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 40L).coerceIn(8L, 10_000L)
+            out.add(
+                GestureStrokeSpec(
+                    points = pts,
+                    startMs = 0L,
+                    durationMs = dur,
+                    smooth = false,
+                ),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Computes a fast strided SHA-1 hash & mean luminance over a cropped PNG region
+     * without transferring the full screenshot over WebSocket.
+     */
+    fun computeRegionHash(
+        pngBytes: ByteArray,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        prevHash: String? = null,
+    ): JsonObject {
+        val bitmap = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+            ?: throw IllegalStateException("Failed to decode screenshot bitmap for region_hash.")
+        try {
+            val left = x.coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
+            val top = y.coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
+            val right = (x + w).coerceIn(left + 1, bitmap.width)
+            val bottom = (y + h).coerceIn(top + 1, bitmap.height)
+            val rw = right - left
+            val rh = bottom - top
+            val stepX = (rw / 64).coerceAtLeast(1)
+            val stepY = (rh / 64).coerceAtLeast(1)
+            val md = MessageDigest.getInstance("SHA-1")
+            var sumLuma = 0L
+            var samples = 0L
+            val buf = ByteArray(4)
+            var py = top
+            while (py < bottom) {
+                var px = left
+                while (px < right) {
+                    val c = bitmap.getPixel(px, py)
+                    val r = (c ushr 16) and 0xFF
+                    val g = (c ushr 8) and 0xFF
+                    val b = c and 0xFF
+                    val a = (c ushr 24) and 0xFF
+                    buf[0] = r.toByte()
+                    buf[1] = g.toByte()
+                    buf[2] = b.toByte()
+                    buf[3] = a.toByte()
+                    md.update(buf)
+                    sumLuma += r * 299L + g * 587L + b * 114L
+                    samples++
+                    px += stepX
+                }
+                py += stepY
+            }
+            val hash = md.digest().take(8).joinToString("") { "%02x".format(it) }
+            val meanLuma = if (samples > 0L) sumLuma.toDouble() / (samples * 1000.0) else 0.0
+            return buildJsonObject {
+                put("hash", hash)
+                put("width", rw)
+                put("height", rh)
+                put("samples", samples)
+                put("meanLuma", meanLuma)
+                if (!prevHash.isNullOrEmpty()) {
+                    put("changed", hash != prevHash)
+                }
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 }

@@ -127,12 +127,13 @@ test('stdio JSON-RPC lifecycle: initialize, initialized, ping, tools/list, error
 
     // 3: tools/list
     const tools = byId.get(3).result.tools;
-    assert.equal(tools.length, 18);
+    assert.equal(tools.length, 24);
     const expectedNames = [
       'omni_status', 'omni_devices', 'omni_observe', 'omni_tap', 'omni_click',
       'omni_type', 'omni_key', 'omni_scroll', 'omni_swipe', 'omni_launch',
       'omni_open_url', 'omni_workflow', 'omni_wait_for', 'omni_screenshot',
       'omni_action_status', 'omni_screen_keep_awake', 'omni_clipboard', 'omni_device_info',
+      'omni_script', 'omni_draw', 'omni_form', 'omni_region', 'omni_highlight', 'omni_query',
     ];
     for (const n of expectedNames) {
       const tool = tools.find((t) => t.name === n);
@@ -470,7 +471,7 @@ test('CLI help reflects --observe on key/scroll/swipe/drag/launch/open-url and m
   assert.match(wf.stdout, /--list-macros/);
   assert.match(wf.stdout, /--delete-macro/);
 
-  assert.equal(MCP_TOOLS.length, 18);
+  assert.equal(MCP_TOOLS.length, 24);
 });
 
 test('omni_workflow includes failed step error details and finalObserve snapshot text', async () => {

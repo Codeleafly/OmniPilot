@@ -9,15 +9,28 @@ import {
   resolveOutDir,
 } from '../config.js';
 import { deleteMacro, listMacros, loadMacro, saveMacro } from '../commands/macros.js';
+import {
+  deleteScript,
+  exportScript,
+  importScript,
+  listScripts,
+  loadScript,
+  saveScript,
+} from '../commands/scripts.js';
+import { compileDrawBatch } from '../engine/draw.js';
+import { executeOmniScript, lintOmniScript } from '../engine/omniscript.js';
 import { sendIpcCommand } from '../ipc/client.js';
 import {
   applyTemplateVars,
   compactElements,
   computeObservationHash,
   diffObservations,
+  extractTableRows,
+  formatObservationDense,
   formatObservationText,
   formatWorkflowSummaryLines,
   matchSelectorOnElements,
+  queryElements,
 } from '../protocol/observe-utils.js';
 import {
   ERROR_CODES,
@@ -172,7 +185,7 @@ export const MCP_TOOLS = Object.freeze([
         diff: { type: 'boolean', description: 'Return only added/changed/removed elements vs last snapshot (default: false).' },
         interactiveOnly: { type: 'boolean', description: 'Keep only clickable/editable/scrollable/checkable elements.' },
         maxElements: { type: 'integer', minimum: 1, maximum: 500, description: 'Cap returned elements (default: 200).' },
-        format: { type: 'string', enum: ['text', 'json'], description: 'Primary text output format (default: text).' },
+        format: { type: 'string', enum: ['text', 'dense', 'json'], description: 'Primary text output format (default: text; dense strips class prefixes to save ~60-80% tokens).' },
         screenshot: { type: 'string', enum: ['none', 'thumb', 'full'], description: 'Optional visual capture mode (default: none).' },
         includeImage: { type: 'boolean', description: 'Embed captured image as MCP image content block (default: false).' },
         outDir: { type: 'string', description: 'Optional directory to save captured thumbnail/image.' },
@@ -589,6 +602,141 @@ export const MCP_TOOLS = Object.freeze([
       additionalProperties: true,
     },
     annotations: makeAnnotations({ title: 'Device Info & Capabilities', readOnly: true, idempotent: true }),
+  },
+  {
+    name: 'omni_script',
+    title: 'Run or Manage OmniScript DSL',
+    description: 'Execute flat, zero-AST, zero-eval OmniScript micro-DSL (launch, tap, type, draw, loops, if_visible, try/catch, assertions, System 1 reflexes), dry-run lint/cost estimate, profile per-step ms, or save/list/show/delete/export/import scripts with {{var=default}}.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: TARGET_PROP,
+        action: { type: 'string', enum: ['run', 'lint', 'save', 'list', 'show', 'delete', 'export', 'import'], description: 'Action (default: run).' },
+        source: { type: 'string', description: 'Inline OmniScript source code.' },
+        name: { type: 'string', description: 'Saved script name (~/.omnipilot/scripts/<name>.omni).' },
+        vars: { type: 'object', description: 'Template variables for {{key}} / {{key=default}}.' },
+        filePath: { type: 'string', description: 'Local file path for export/import.' },
+        profile: { type: 'boolean', description: 'Include per-step timing profiler and slowest-step bottleneck.' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: BASE_OUTPUT_SCHEMA,
+    annotations: makeAnnotations({ title: 'Run or Manage OmniScript DSL', openWorld: true }),
+  },
+  {
+    name: 'omni_draw',
+    title: 'High-Speed Batched Draw Engine',
+    description: 'Paint complex vector/raster scenes in 1–3 calls using native batched strokes with zero LLM round-trip per stroke (line, polyline, rect, fill_rect, triangle, polygon, fill_poly, circle, fill_circle, ellipse, arc, bezier, cross, star, dot, scatter_dots, grid, spiral, svg_path, stroke_batch).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: TARGET_PROP,
+        ops: { type: 'array', description: 'Array of draw op objects.', items: { type: 'object' } },
+        width: { type: 'integer', minimum: 1, maximum: 100000 },
+        height: { type: 'integer', minimum: 1, maximum: 100000 },
+        batchSize: { type: 'integer', minimum: 1, maximum: 10, description: 'Strokes per native gesture batch (default: 8).' },
+        gapMs: { type: 'integer', minimum: 0, maximum: 500, description: 'Pause between batches in ms (default: 12).' },
+        dryRun: { type: 'boolean', description: 'Estimate strokes & duration without executing.' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
+      },
+      required: ['ops'],
+      additionalProperties: false,
+    },
+    outputSchema: BASE_OUTPUT_SCHEMA,
+    annotations: makeAnnotations({ title: 'High-Speed Batched Draw Engine' }),
+  },
+  {
+    name: 'omni_form',
+    title: 'Fill Multi-Field Form',
+    description: 'Sequentially focus, verify, clear/type multiple semantic (selector, text) fields in a single fast call with optional submit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: TARGET_PROP,
+        fields: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              selector: SELECTOR_SCHEMA,
+              text: { type: 'string' },
+              clear: { type: 'boolean' },
+            },
+            required: ['selector', 'text'],
+            additionalProperties: false,
+          },
+        },
+        submit: { type: 'boolean' },
+        submitSelector: SELECTOR_SCHEMA,
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
+      },
+      required: ['fields'],
+      additionalProperties: false,
+    },
+    outputSchema: BASE_OUTPUT_SCHEMA,
+    annotations: makeAnnotations({ title: 'Fill Multi-Field Form' }),
+  },
+  {
+    name: 'omni_region',
+    title: 'Region Hash & Change Watcher',
+    description: 'Fast cropped region hash or wait-until-changed detector for games, canvases, and animations without full PNG round-trips.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: TARGET_PROP,
+        x: { type: 'integer', minimum: 0, maximum: 100000 },
+        y: { type: 'integer', minimum: 0, maximum: 100000 },
+        w: { type: 'integer', minimum: 1, maximum: 100000 },
+        h: { type: 'integer', minimum: 1, maximum: 100000 },
+        prevHash: { type: 'string' },
+        watch: { type: 'boolean', description: 'Poll briefly until region hash changes.' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 60000 },
+      },
+      required: ['x', 'y', 'w', 'h'],
+      additionalProperties: false,
+    },
+    outputSchema: BASE_OUTPUT_SCHEMA,
+    annotations: makeAnnotations({ title: 'Region Hash & Change Watcher', readOnly: true, idempotent: true }),
+  },
+  {
+    name: 'omni_highlight',
+    title: 'Flash Target Highlight Ring',
+    description: 'Flash a click-through visual ring at (x, y) on screen (screenshot-excluded where supported).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: TARGET_PROP,
+        x: { type: 'integer', minimum: 0, maximum: 100000 },
+        y: { type: 'integer', minimum: 0, maximum: 100000 },
+        radius: { type: 'integer', minimum: 6, maximum: 300 },
+        durationMs: { type: 'integer', minimum: 50, maximum: 5000 },
+        color: { type: 'string' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 15000 },
+      },
+      required: ['x', 'y'],
+      additionalProperties: false,
+    },
+    outputSchema: BASE_OUTPUT_SCHEMA,
+    annotations: makeAnnotations({ title: 'Flash Target Highlight Ring' }),
+  },
+  {
+    name: 'omni_query',
+    title: 'System 1 UI Query & Extractor',
+    description: 'Instant local UI query over compact observe snapshot: find, exists, count, extract_text, get_attr, or dump_table.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        target: TARGET_PROP,
+        op: { type: 'string', enum: ['find', 'exists', 'count', 'extract_text', 'get_attr', 'dump_table'], description: 'Query operation (default: find).' },
+        selector: SELECTOR_SCHEMA,
+        attr: { type: 'string', description: 'Attribute name when op="get_attr".' },
+        timeoutMs: { type: 'integer', minimum: 100, maximum: 60000 },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: BASE_OUTPUT_SCHEMA,
+    annotations: makeAnnotations({ title: 'System 1 UI Query & Extractor', readOnly: true, idempotent: true }),
   },
 ]);
 
@@ -1420,7 +1568,11 @@ function createMcpContext({
         const imageBlock = includeImage && binary && binary.length > 0 && imageMime
           ? { type: 'image', data: binary.toString('base64'), mimeType: imageMime }
           : null;
-        const text = format === 'json' ? JSON.stringify(snapshot) : snapshot.snapshotText;
+        const text = format === 'json'
+          ? JSON.stringify(snapshot)
+          : format === 'dense'
+            ? formatObservationDense(snapshot)
+            : snapshot.snapshotText;
         return buildToolSuccess({ ok: true, ...snapshot }, [text], imageBlock);
       }
 
@@ -1845,6 +1997,224 @@ function createMcpContext({
             `Device: ${info.deviceName || 'unknown'} (${info.platform || 'unknown'}${info.osVersion ? ` ${info.osVersion}` : ''})`,
             `Active: ${info.activeWindow || info.activePackage || 'unknown'} | Paused: ${info.paused ? 'yes' : 'no'}`,
           ],
+        );
+      }
+
+      case 'omni_script': {
+        const action = args.action || 'run';
+        const vars = (args.vars && typeof args.vars === 'object' && !Array.isArray(args.vars)) ? args.vars : {};
+        if (action === 'list') {
+          const scripts = await listScripts({ stateDir });
+          return buildToolSuccess(
+            { ok: true, count: scripts.length, scripts },
+            scripts.length === 0 ? ['No saved scripts.'] : scripts.map((s) => `${s.name} (${s.lines} lines)`),
+          );
+        }
+        if (action === 'show') {
+          const loaded = await loadScript({ name: assertString(args.name, 'name', { required: true, nonEmpty: true }), stateDir });
+          return buildToolSuccess({ ok: true, ...loaded }, [loaded.rawSource.trimEnd()]);
+        }
+        if (action === 'delete') {
+          const del = await deleteScript({ name: assertString(args.name, 'name', { required: true, nonEmpty: true }), stateDir });
+          return buildToolSuccess({ ok: true, ...del }, [`Deleted script "${del.name}".`]);
+        }
+        if (action === 'save') {
+          const saved = await saveScript({
+            name: assertString(args.name, 'name', { required: true, nonEmpty: true }),
+            source: assertString(args.source, 'source', { required: true, nonEmpty: true }),
+            stateDir,
+          });
+          return buildToolSuccess({ ok: true, ...saved }, [`Saved script "${saved.name}" (${saved.lines} lines).`]);
+        }
+        if (action === 'export') {
+          const exp = await exportScript({
+            name: assertString(args.name, 'name', { required: true, nonEmpty: true }),
+            outFile: assertString(args.filePath, 'filePath', { required: true, nonEmpty: true }),
+            stateDir,
+          });
+          return buildToolSuccess({ ok: true, ...exp }, [`Exported "${exp.name}" to ${exp.exportedTo}`]);
+        }
+        if (action === 'import') {
+          const imp = await importScript({
+            name: assertString(args.name, 'name', { required: true, nonEmpty: true }),
+            inFile: assertString(args.filePath, 'filePath', { required: true, nonEmpty: true }),
+            stateDir,
+          });
+          return buildToolSuccess({ ok: true, ...imp }, [`Imported "${imp.name}" (${imp.lines} lines).`]);
+        }
+        let source = typeof args.source === 'string' && args.source.length > 0 ? args.source : null;
+        if (!source && args.name) {
+          source = (await loadScript({ name: args.name, vars, stateDir })).source;
+        }
+        if (!source) {
+          throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'omni_script requires "source" or saved "name".');
+        }
+        if (action === 'lint') {
+          const lint = lintOmniScript(source, { vars });
+          return buildToolSuccess(
+            lint,
+            [
+              `OmniScript lint: ${lint.ok ? 'OK' : 'ERRORS'} (${lint.opCount} ops, parse ${lint.parseMs}ms, est ~${lint.estimatedSec}s)`,
+              ...lint.errors.map((e) => `ERR [L${e.line}] ${e.message}`),
+              ...lint.warnings.map((w) => `WARN [L${w.line}] ${w.message}`),
+            ],
+          );
+        }
+        const timeoutMs = assertInt(args.timeoutMs, 'timeoutMs', { min: 100, max: 300000 }) ?? DEFAULT_TIMEOUT_MS;
+        const exec = async (cmd, params = {}) => {
+          if (cmd === 'sleep') {
+            await sleep(params.durationMs ?? 100, signal);
+            return { sleptMs: params.durationMs ?? 100 };
+          }
+          if (cmd === 'observe') {
+            return (await fetchObs({ target: args.target, compact: true, maxElements: 200, timeoutMs, signal })).snapshot;
+          }
+          const r = await dispatchChecked({ action: cmd, target: args.target, params, timeoutMs, signal });
+          return r.data || {};
+        };
+        const out = await executeOmniScript(source, { vars, exec, profile: Boolean(args.profile), signal });
+        return buildToolSuccess(
+          out,
+          [
+            `OmniScript completed: ${out.executedSteps} steps in ${out.totalMs}ms (parse ${out.parseMs}ms, device ${out.deviceMs}ms)`,
+            ...(out.profile?.slowestStep ? [`Slowest: L${out.profile.slowestStep.line} ${out.profile.slowestStep.cmd} (${out.profile.slowestStep.ms}ms)`] : []),
+            ...out.logs.map((l) => `[L${l.line}] ${l.message}`),
+          ],
+        );
+      }
+
+      case 'omni_draw': {
+        if (!Array.isArray(args.ops) || args.ops.length === 0) {
+          throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'omni_draw requires non-empty "ops" array.');
+        }
+        const width = assertInt(args.width, 'width', { min: 1, max: 100000 }) ?? 1080;
+        const height = assertInt(args.height, 'height', { min: 1, max: 100000 }) ?? 2400;
+        const batchSize = assertInt(args.batchSize, 'batchSize', { min: 1, max: 10 }) ?? 8;
+        const gapMs = assertInt(args.gapMs, 'gapMs', { min: 0, max: 500 }) ?? 12;
+        const compiled = compileDrawBatch(args.ops, { width, height, batchSize, gapMs });
+        if (args.dryRun) {
+          return buildToolSuccess(
+            { ok: true, dryRun: true, opCount: compiled.opCount, strokeCount: compiled.strokeCount, totalPoints: compiled.totalPoints, batchCount: compiled.batchCount, estimatedMs: compiled.estimatedMs },
+            [`Draw dry-run: ${compiled.opCount} ops -> ${compiled.strokeCount} strokes (${compiled.batchCount} batches, est ~${(compiled.estimatedMs / 1000).toFixed(2)}s)`],
+          );
+        }
+        const timeoutMs = assertInt(args.timeoutMs, 'timeoutMs', { min: 100, max: 300000 }) ?? Math.max(DEFAULT_TIMEOUT_MS, compiled.estimatedMs + 15000);
+        const res = await dispatchChecked({
+          action: 'draw',
+          target: args.target,
+          params: { ops: args.ops, strokes: compiled.strokes, batchSize, gapMs, width, height },
+          timeoutMs,
+          signal,
+        });
+        return buildToolSuccess(
+          { ok: true, strokeCount: compiled.strokeCount, batchCount: compiled.batchCount, ...(res.data || {}) },
+          [`Draw completed: ${compiled.strokeCount} strokes in ${compiled.batchCount} batch(es).`],
+        );
+      }
+
+      case 'omni_form': {
+        if (!Array.isArray(args.fields) || args.fields.length === 0) {
+          throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'omni_form requires non-empty "fields" array.');
+        }
+        const timeoutMs = assertInt(args.timeoutMs, 'timeoutMs', { min: 100, max: 300000 }) ?? DEFAULT_TIMEOUT_MS;
+        const res = await dispatchChecked({
+          action: 'fill_form',
+          target: args.target,
+          params: {
+            fields: args.fields,
+            ...(args.submit !== undefined ? { submit: Boolean(args.submit) } : {}),
+            ...(args.submitSelector ? { submitSelector: normalizeSelector(args.submitSelector) } : {}),
+          },
+          timeoutMs,
+          signal,
+        });
+        return buildToolSuccess({ ok: true, ...(res.data || {}) }, [`Filled ${args.fields.length} form field(s).`]);
+      }
+
+      case 'omni_region': {
+        const x = assertInt(args.x, 'x', { min: 0, max: 100000, required: true });
+        const y = assertInt(args.y, 'y', { min: 0, max: 100000, required: true });
+        const w = assertInt(args.w, 'w', { min: 1, max: 100000, required: true });
+        const h = assertInt(args.h, 'h', { min: 1, max: 100000, required: true });
+        const timeoutMs = assertInt(args.timeoutMs, 'timeoutMs', { min: 100, max: 60000 }) ?? DEFAULT_TIMEOUT_MS;
+        const first = await dispatchChecked({
+          action: 'region_hash',
+          target: args.target,
+          params: { x, y, w, h, ...(args.prevHash ? { prevHash: args.prevHash } : {}) },
+          timeoutMs,
+          signal,
+        });
+        if (!args.watch) {
+          return buildToolSuccess(
+            { ok: true, ...(first.data || {}) },
+            [`Region (${x},${y},${w}x${h}) hash=${first.data?.hash}`],
+          );
+        }
+        const baseHash = first.data?.hash;
+        const t0 = Date.now();
+        while (Date.now() - t0 < timeoutMs) {
+          await sleep(120, signal);
+          const next = await dispatchChecked({
+            action: 'region_hash',
+            target: args.target,
+            params: { x, y, w, h, prevHash: baseHash },
+            timeoutMs: Math.min(5000, timeoutMs),
+            signal,
+          });
+          if (next.data?.changed || (next.data?.hash && next.data.hash !== baseHash)) {
+            return buildToolSuccess(
+              { ok: true, changed: true, elapsedMs: Date.now() - t0, ...(next.data || {}) },
+              [`Region changed after ${Date.now() - t0}ms (hash=${next.data.hash})`],
+            );
+          }
+        }
+        return buildToolSuccess({ ok: true, changed: false, elapsedMs: Date.now() - t0, hash: baseHash }, [`Region unchanged after ${timeoutMs}ms`]);
+      }
+
+      case 'omni_highlight': {
+        const x = assertInt(args.x, 'x', { min: 0, max: 100000, required: true });
+        const y = assertInt(args.y, 'y', { min: 0, max: 100000, required: true });
+        const radius = assertInt(args.radius, 'radius', { min: 6, max: 300 }) ?? 36;
+        const durationMs = assertInt(args.durationMs, 'durationMs', { min: 50, max: 5000 }) ?? 450;
+        const timeoutMs = assertInt(args.timeoutMs, 'timeoutMs', { min: 100, max: 15000 }) ?? 5000;
+        const res = await dispatchChecked({
+          action: 'highlight',
+          target: args.target,
+          params: { x, y, radius, durationMs, ...(args.color ? { color: args.color } : {}) },
+          timeoutMs,
+          signal,
+        });
+        return buildToolSuccess({ ok: true, ...(res.data || {}) }, [`Highlighted (${x}, ${y}) for ${durationMs}ms.`]);
+      }
+
+      case 'omni_query': {
+        const op = args.op || 'find';
+        const timeoutMs = assertInt(args.timeoutMs, 'timeoutMs', { min: 100, max: 60000 }) ?? DEFAULT_TIMEOUT_MS;
+        const { snapshot } = await fetchObs({ target: args.target, compact: true, maxElements: 500, timeoutMs, signal });
+        if (op === 'dump_table') {
+          const rows = extractTableRows(snapshot.elements || []);
+          return buildToolSuccess({ ok: true, rowCount: rows.length, rows }, rows.map((r) => r.join(' | ')));
+        }
+        const selector = normalizeSelector(args.selector) || {};
+        const matches = queryElements(snapshot.elements || [], selector);
+        if (op === 'exists') {
+          return buildToolSuccess({ ok: true, exists: matches.length > 0, count: matches.length }, [String(matches.length > 0)]);
+        }
+        if (op === 'count') {
+          return buildToolSuccess({ ok: true, count: matches.length }, [String(matches.length)]);
+        }
+        if (op === 'extract_text') {
+          const texts = matches.map((m) => m.text || m.contentDesc || '').filter(Boolean);
+          return buildToolSuccess({ ok: true, count: texts.length, texts }, texts);
+        }
+        if (op === 'get_attr') {
+          const attr = assertString(args.attr, 'attr') || 'text';
+          const value = matches[0] ? (matches[0][attr] ?? null) : null;
+          return buildToolSuccess({ ok: true, attr, value }, [value == null ? '' : String(value)]);
+        }
+        return buildToolSuccess(
+          { ok: true, count: matches.length, matches },
+          matches.map((m) => `[${m.ref}] ${m.text || m.contentDesc || m.className} (${m.center?.x},${m.center?.y})`),
         );
       }
 

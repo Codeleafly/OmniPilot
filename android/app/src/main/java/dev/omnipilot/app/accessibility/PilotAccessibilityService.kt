@@ -6,8 +6,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -219,6 +221,56 @@ class PilotAccessibilityService : AccessibilityService() {
         } else {
             mainHandler.post(overlaySyncRunnable)
         }
+    }
+
+    /**
+     * Flashes a click-through visual target highlight ring via TYPE_ACCESSIBILITY_OVERLAY
+     * (non-focusable, non-touchable, auto-removed after [durationMs]).
+     */
+    fun showHighlightOverlay(
+        x: Int,
+        y: Int,
+        radius: Int = 36,
+        durationMs: Long = 450L,
+        colorHex: String = "#22D3EE",
+    ): Boolean {
+        if (!isServiceBound) return false
+        val safeRadius = radius.coerceIn(6, 300)
+        val safeDur = durationMs.coerceIn(50L, 5000L)
+        val parsedColor = runCatching { Color.parseColor(colorHex) }.getOrDefault(Color.parseColor("#22D3EE"))
+        mainHandler.post {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+            val ringView = View(this).apply {
+                isClickable = false
+                isFocusable = false
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(6, parsedColor)
+                }
+            }
+            val size = safeRadius * 2
+            val lp = WindowManager.LayoutParams(
+                size,
+                size,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                this.x = (x - safeRadius).coerceAtLeast(0)
+                this.y = (y - safeRadius).coerceAtLeast(0)
+            }
+            runCatching {
+                wm.addView(ringView, lp)
+                mainHandler.postDelayed({
+                    runCatching { wm.removeViewImmediate(ringView) }
+                }, safeDur)
+            }
+        }
+        return true
     }
 
     fun dumpUiTree(includeAll: Boolean): List<UiElementDto> {

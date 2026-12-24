@@ -1775,6 +1775,144 @@
           return { ok: true, data: await handleJoystick(params, token) };
         case 'gesture':
           return { ok: true, data: await handleGesture(params, token) };
+        case 'draw': {
+          const strokes = Array.isArray(params?.strokes) ? params.strokes : [];
+          if (strokes.length === 0) return makeError('ERR_INVALID_PAYLOAD', 'draw requires non-empty strokes array.');
+          const batchSize = Math.max(1, Math.min(10, Number(params.batchSize) || 8));
+          const gapMs = Math.max(0, Math.min(500, Number(params.gapMs) || 12));
+          let dispatched = 0;
+          const t0 = performance.now();
+          for (let i = 0; i < strokes.length; i += batchSize) {
+            ensureNotAborted(token);
+            const slice = strokes.slice(i, i + batchSize);
+            for (const s of slice) {
+              ensureNotAborted(token);
+              const pts = Array.isArray(s?.points) ? s.points : [];
+              if (pts.length === 0) continue;
+              const dur = Math.max(8, Math.min(10_000, Number(s.durationMs) || 35));
+              if (pts.length === 1) {
+                await handleTapOrClick({ x: pts[0][0], y: pts[0][1], durationMs: dur }, token);
+              } else {
+                await handleGesture({ strokes: [{ points: pts, startMs: 0, durationMs: dur }] }, token);
+              }
+              dispatched += 1;
+            }
+            if (gapMs > 0 && i + batchSize < strokes.length) {
+              await sleepUnlessAborted(gapMs, token);
+            }
+          }
+          return { ok: true, data: { dispatched, elapsedMs: Math.round(performance.now() - t0) } };
+        }
+        case 'highlight': {
+          const x = Number(params?.x);
+          const y = Number(params?.y);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return makeError('ERR_INVALID_PAYLOAD', 'highlight requires finite x, y.');
+          const radius = Math.max(6, Math.min(300, Number(params?.radius) || 36));
+          const durationMs = Math.max(50, Math.min(5000, Number(params?.durationMs) || 450));
+          const color = typeof params?.color === 'string' && params.color.trim() ? params.color.trim() : '#22D3EE';
+          const ring = document.createElement('div');
+          ring.setAttribute('data-omnipilot-highlight', '1');
+          Object.assign(ring.style, {
+            position: 'fixed',
+            left: `${Math.round(x - radius)}px`,
+            top: `${Math.round(y - radius)}px`,
+            width: `${radius * 2}px`,
+            height: `${radius * 2}px`,
+            borderRadius: '50%',
+            border: `3px solid ${color}`,
+            boxShadow: `0 0 12px ${color}`,
+            pointerEvents: 'none',
+            zIndex: '2147483647',
+            opacity: '0.95',
+            transition: `opacity ${durationMs}ms ease-out`,
+          });
+          (document.body || document.documentElement).appendChild(ring);
+          setTimeout(() => { ring.style.opacity = '0'; }, 30);
+          setTimeout(() => { ring.remove(); }, durationMs + 50);
+          return { ok: true, data: { highlighted: true, x, y, durationMs } };
+        }
+        case 'region_hash': {
+          const rx = Number(params?.x) || 0;
+          const ry = Number(params?.y) || 0;
+          const rw = Math.max(1, Number(params?.w) || 200);
+          const rh = Math.max(1, Number(params?.h) || 200);
+          // Sample canvas pixels directly if a canvas covers the region, else hash DOM elements inside rect.
+          let hashSource = '';
+          let mode = 'dom';
+          const canvases = Array.from(document.querySelectorAll('canvas'));
+          for (const cv of canvases) {
+            const rect = cv.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            const overlaps = !(rx + rw < rect.left || rx > rect.right || ry + rh < rect.top || ry > rect.bottom);
+            if (!overlaps) continue;
+            try {
+              const ctx2d = cv.getContext('2d');
+              if (ctx2d) {
+                const sx = Math.max(0, Math.floor((rx - rect.left) * (cv.width / rect.width)));
+                const sy = Math.max(0, Math.floor((ry - rect.top) * (cv.height / rect.height)));
+                const sw = Math.max(1, Math.min(cv.width - sx, Math.floor(rw * (cv.width / rect.width))));
+                const sh = Math.max(1, Math.min(cv.height - sy, Math.floor(rh * (cv.height / rect.height))));
+                const img = ctx2d.getImageData(sx, sy, sw, sh).data;
+                const stride = Math.max(4, Math.floor(img.length / 2048) * 4);
+                const bytes = [];
+                for (let k = 0; k < img.length; k += stride) bytes.push(img[k], img[k + 1], img[k + 2]);
+                hashSource = bytes.join(',');
+                mode = 'canvas';
+                break;
+              }
+            } catch {
+              // Tainted cross-origin canvas falls through to DOM hash
+            }
+          }
+          if (!hashSource) {
+            const els = Array.from(document.querySelectorAll('button,a,input,textarea,select,div,span,p,h1,h2,h3'))
+              .slice(0, 400)
+              .filter((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && !(rx + rw < r.left || rx > r.right || ry + rh < r.top || ry > r.bottom);
+              })
+              .map((el) => `${el.tagName}:${(el.textContent || '').trim().slice(0, 40)}`);
+            hashSource = els.join('|');
+          }
+          // Fast FNV-1a 64-bit hex hash (zero dependencies, sync inside content script)
+          let h1 = 0x811c9dc5;
+          let h2 = 0x9e3779b1;
+          for (let i = 0; i < hashSource.length; i++) {
+            const c = hashSource.charCodeAt(i);
+            h1 ^= c; h1 = Math.imul(h1, 0x01000193);
+            h2 ^= c + i; h2 = Math.imul(h2, 0x85ebca6b);
+          }
+          const hash = `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+          return {
+            ok: true,
+            data: {
+              hash,
+              mode,
+              width: rw,
+              height: rh,
+              ...(params?.prevHash !== undefined ? { changed: hash !== params.prevHash } : {}),
+            },
+          };
+        }
+        case 'fill_form': {
+          const fields = Array.isArray(params?.fields) ? params.fields : [];
+          if (fields.length === 0) return makeError('ERR_INVALID_PAYLOAD', 'fill_form requires non-empty fields.');
+          let filled = 0;
+          for (const f of fields) {
+            ensureNotAborted(token);
+            const r = await handleType({ selector: f.selector, text: String(f.text ?? ''), clear: Boolean(f.clear) }, token);
+            if (!r?.ok) return r;
+            filled += 1;
+          }
+          if (params.submit) {
+            if (params.submitSelector) {
+              await handleTapOrClick({ selector: params.submitSelector }, token);
+            } else {
+              await handlePageKey({ key: 'ENTER' }, token);
+            }
+          }
+          return { ok: true, data: { filled, submitted: Boolean(params.submit) } };
+        }
         case 'type':
           return await handleType(params, token);
         case 'key':

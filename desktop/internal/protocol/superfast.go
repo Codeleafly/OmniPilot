@@ -246,3 +246,81 @@ func ExtractSelectorEnvelope(raw json.RawMessage) SelectorEnvelope {
 	}
 	return env
 }
+
+type DrawStrokeDto struct {
+	Points     [][]int `json:"points"`
+	DurationMs int     `json:"durationMs,omitempty"`
+}
+
+type DrawParams struct {
+	Strokes   []DrawStrokeDto `json:"strokes"`
+	BatchSize int             `json:"batchSize,omitempty"`
+	GapMs     int             `json:"gapMs,omitempty"`
+}
+
+func ParseDraw(raw json.RawMessage) (DrawParams, error) {
+	var p DrawParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, invalidPayload("invalid draw params: %v", err)
+	}
+	if len(p.Strokes) == 0 {
+		return p, invalidPayload("draw requires non-empty strokes array")
+	}
+	if len(p.Strokes) > 2000 {
+		return p, invalidPayload("draw supports at most 2000 strokes per call")
+	}
+	if p.BatchSize <= 0 {
+		p.BatchSize = 8
+	}
+	if p.GapMs < 0 {
+		p.GapMs = 0
+	}
+	return p, nil
+}
+
+type RegionHashParams struct {
+	X        int    `json:"x"`
+	Y        int    `json:"y"`
+	W        int    `json:"w"`
+	H        int    `json:"h"`
+	PrevHash string `json:"prevHash,omitempty"`
+}
+
+func ParseRegionHash(raw json.RawMessage) (RegionHashParams, error) {
+	var p RegionHashParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, invalidPayload("invalid region_hash params: %v", err)
+	}
+	if p.X < 0 || p.Y < 0 || p.W < 1 || p.H < 1 {
+		return p, invalidPayload("region_hash requires x>=0, y>=0, w>=1, h>=1")
+	}
+	return p, nil
+}
+
+type FormFieldDto struct {
+	Selector SelectorSpec `json:"selector"`
+	Text     string       `json:"text"`
+	Clear    bool         `json:"clear,omitempty"`
+}
+
+type FillFormParams struct {
+	Fields         []FormFieldDto `json:"fields"`
+	Submit         bool           `json:"submit,omitempty"`
+	SubmitSelector *SelectorSpec  `json:"submitSelector,omitempty"`
+}
+
+func ParseFillForm(raw json.RawMessage) (FillFormParams, error) {
+	var p FillFormParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, invalidPayload("invalid fill_form params: %v", err)
+	}
+	if len(p.Fields) == 0 || len(p.Fields) > 40 {
+		return p, invalidPayload("fill_form requires 1..40 fields")
+	}
+	for i := range p.Fields {
+		if err := ValidateSelector(&p.Fields[i].Selector); err != nil {
+			return p, invalidPayload("fields[%d]: %v", i, err)
+		}
+	}
+	return p, nil
+}

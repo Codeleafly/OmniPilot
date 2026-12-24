@@ -7,6 +7,7 @@ import {
   compactElements,
   computeObservationHash,
   diffObservations,
+  formatObservationDense,
   formatObservationText,
   formatWorkflowSummaryLines,
   matchSelectorOnElements,
@@ -51,7 +52,7 @@ Options:
   --interactive-only               Keep only clickable/editable/scrollable/checkable elements
   --screenshot <none|thumb|full>   Optional visual capture (default: none)
   --max-elements <1..500>          Cap returned elements (default: 200)
-  --format <json|text>             Output format (default: json; text saves 5x-10x tokens)
+  --format <json|text|dense>       Output format (default: json; text/dense save 5x-10x tokens)
   --watch                          Stream NDJSON deltas whenever screen hash changes
   --interval-ms <100..5000>        Watch poll interval in ms (default: 250)
   --max-events <1..1000>           Stop watch stream after N change events (default: 20)
@@ -444,7 +445,7 @@ export async function runObserveCommand(args) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --screenshot "${values.screenshot}". Use none, thumb, or full.`);
   }
   if (!OBSERVE_FORMATS.has(values.format)) {
-    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --format "${values.format}". Use json or text.`);
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid --format "${values.format}". Use json, text, or dense.`);
   }
 
   const maxElements = parseIntOpt(values['max-elements'], 'max-elements', { min: 1, max: 500 });
@@ -476,7 +477,9 @@ export async function runObserveCommand(args) {
         if (obs.hash !== lastHash) {
           lastHash = obs.hash;
           emitted += 1;
-          if (values.format === 'text' && !values.json) {
+          if (values.format === 'dense' && !values.json) {
+            process.stdout.write(`--- #${emitted} ---\n${formatObservationDense(obs)}\n`);
+          } else if (values.format === 'text' && !values.json) {
             process.stdout.write(`--- event #${emitted} ---\n${obs.snapshotText}\n`);
           } else {
             process.stdout.write(`${JSON.stringify({ event: emitted, ...obs })}\n`);
@@ -504,6 +507,11 @@ export async function runObserveCommand(args) {
     timeoutMs,
     outDir: values['out-dir'],
   });
+
+  if (values.format === 'dense' && !values.json) {
+    process.stdout.write(`${formatObservationDense(obs)}\n`);
+    return;
+  }
 
   if (values.format === 'text' && !values.json) {
     process.stdout.write(`${obs.snapshotText}\n`);

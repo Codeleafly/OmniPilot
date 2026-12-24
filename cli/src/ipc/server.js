@@ -281,6 +281,25 @@ export class IpcServer {
             return;
           }
 
+          if (req.action === 'daemon.history') {
+            const events = this.wsServer.getActionHistory({
+              limit: req.params?.limit ?? 50,
+              clear: Boolean(req.params?.clear),
+            });
+            writeJsonLine(socket, { id, ok: true, data: { count: events.length, events } });
+            return;
+          }
+
+          if (req.action === 'daemon.observe_wait') {
+            const waitRes = await this.wsServer.waitForObserveUpdate(
+              req.target || null,
+              req.params?.prevHash || null,
+              req.params?.timeoutMs ?? 5000,
+            );
+            writeJsonLine(socket, { id, ok: true, data: waitRes });
+            return;
+          }
+
           if (req.action === 'daemon.stop') {
             writeJsonLine(socket, {
               id,
