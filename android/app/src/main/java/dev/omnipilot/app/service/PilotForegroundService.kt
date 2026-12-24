@@ -791,17 +791,32 @@ class PilotForegroundService : Service() {
                                     }
                                     "type", "type_selector" -> {
                                         val sel = SuperfastSupport.optSelector(stepObj)
+                                        var targetX: Int? = null
+                                        var targetY: Int? = null
+                                        var targetFocusConfirmed = true
                                         if (sel != null) {
                                             when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
                                                 is SelectorResolveResult.Matched -> {
-                                                    focusAndWaitEditable(acc, r.center.x, r.center.y, screen)
+                                                    targetX = r.center.x
+                                                    targetY = r.center.y
+                                                    targetFocusConfirmed = focusAndWaitEditable(acc, r.center.x, r.center.y, screen)
                                                 }
                                                 is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
                                                 is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
                                             }
                                         }
                                         val req = CommandValidator.parseType(stepObj)
-                                        executeType(req.text, req.clear, req.submit, req.mode, req.delayMs, req.human)
+                                        executeType(
+                                            text = req.text,
+                                            clear = req.clear,
+                                            submit = req.submit,
+                                            mode = req.mode,
+                                            delayMs = req.delayMs,
+                                            human = req.human,
+                                            targetX = targetX,
+                                            targetY = targetY,
+                                            targetFocusConfirmed = targetFocusConfirmed,
+                                        )
                                     }
                                     "key", "hotkey" -> {
                                         val req = CommandValidator.parseKey(stepObj)
@@ -1409,12 +1424,19 @@ class PilotForegroundService : Service() {
 
                 "type" -> {
                     val sel = SuperfastSupport.optSelector(params)
+                    var targetX: Int? = null
+                    var targetY: Int? = null
+                    var targetFocusConfirmed = true
+                    var matchedLabel: String? = null
                     if (sel != null) {
                         val acc = requireAccessibility()
                         val screen = ScreenCaptureManager.getScreenInfo(this)
                         when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), sel, lastObservedRefs)) {
                             is SelectorResolveResult.Matched -> {
-                                focusAndWaitEditable(acc, r.center.x, r.center.y, screen)
+                                targetX = r.center.x
+                                targetY = r.center.y
+                                matchedLabel = r.label.ifBlank { r.ref }
+                                targetFocusConfirmed = focusAndWaitEditable(acc, r.center.x, r.center.y, screen)
                             }
                             is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements; pass nth or ref.")
                             is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
@@ -1428,28 +1450,21 @@ class PilotForegroundService : Service() {
                         mode = req.mode,
                         delayMs = req.delayMs,
                         human = req.human,
+                        targetX = targetX,
+                        targetY = targetY,
+                        targetFocusConfirmed = targetFocusConfirmed,
                     )
-                    val returnObs = CommandValidator.optBoolean(params, "returnObserve", false)
+                    val obs = maybeBuildObservationJson(params)
                     buildJsonObject {
                         put("typed", ok)
                         put("length", req.text.length)
                         put("mode", req.mode)
                         put("method", method)
-                        if (returnObs) {
-                            PilotAccessibilityService.instance?.let { acc ->
-                                val els = acc.dumpUiTree(false)
-                                val (cArr, rMap) = SuperfastSupport.buildCompactElementsJson(els, 200)
-                                lastObservedRefs = rMap
-                                put(
-                                    "observation",
-                                    buildJsonObject {
-                                        put("activePackage", acc.getCurrentPackage() ?: "")
-                                        put("elements", cArr)
-                                        put("hash", SuperfastSupport.computeObservationHash(acc.getCurrentPackage() ?: "", els))
-                                    },
-                                )
-                            }
+                        matchedLabel?.let { put("matched", it) }
+                        if (targetX != null && targetY != null) {
+                            put("focusVerified", targetFocusConfirmed)
                         }
+                        obs?.let { put("observation", it) }
                     }
                 }
 
@@ -1655,12 +1670,13 @@ class PilotForegroundService : Service() {
         centerX: Int,
         centerY: Int,
         screen: ScreenInfo,
-    ) {
+    ): Boolean {
         GestureEngine.tap(acc, centerX, centerY, 50L, screen.width, screen.height, false, null)
         val isWebView = withContext(Dispatchers.Main) { acc.isWebViewContext() }
-        val minSettleMs = if (isWebView) 300L else 120L
-        val maxWaitMs = 450L
+        val minSettleMs = if (isWebView) 250L else 100L
+        val maxWaitMs = 550L
         val pollMs = 50L
+        var triedDirectFocus = false
         val startMs = SystemClock.elapsedRealtime()
         while (true) {
             val elapsed = SystemClock.elapsedRealtime() - startMs
@@ -1670,9 +1686,20 @@ class PilotForegroundService : Service() {
             if (!SafetyGate.awaitDelayUnlessPaused(stepWait)) throw PausedByUserException()
             val afterWaitElapsed = SystemClock.elapsedRealtime() - startMs
             if (afterWaitElapsed >= minSettleMs) {
-                val hasFocused = withContext(Dispatchers.Main) { acc.hasFocusedEditable() }
-                if (hasFocused) break
+                val targetFocused = withContext(Dispatchers.Main) {
+                    acc.hasFocusedEditableAt(centerX, centerY)
+                }
+                if (targetFocused) return true
+                if (!triedDirectFocus && afterWaitElapsed >= (if (isWebView) 300L else 200L)) {
+                    triedDirectFocus = true
+                    withContext(Dispatchers.Main) {
+                        acc.focusEditableAt(centerX, centerY)
+                    }
+                }
             }
+        }
+        return withContext(Dispatchers.Main) {
+            acc.hasFocusedEditableAt(centerX, centerY)
         }
     }
 
@@ -1699,12 +1726,19 @@ class PilotForegroundService : Service() {
         mode: String,
         delayMs: Long,
         human: Boolean,
+        targetX: Int? = null,
+        targetY: Int? = null,
+        targetFocusConfirmed: Boolean = true,
     ): Pair<Boolean, String> {
         val ime = OmniPilotImeService.instance
         val acc = PilotAccessibilityService.instance
-        if (ime != null) {
+        val hasTargetPoint = targetX != null && targetY != null
+
+        // Only commit via IME when target focus is verified (or no selector target was given).
+        // Otherwise commitText() would leak into the previously focused field (e.g. Title).
+        if (ime != null && (!hasTargetPoint || targetFocusConfirmed)) {
             var hasIc = ime.hasInputConnection()
-            if (!hasIc && acc != null) {
+            if (!hasIc && acc != null && !hasTargetPoint) {
                 val focused = withContext(Dispatchers.Main) { acc.ensureEditableFocused() }
                 if (focused) {
                     delay(60L)
@@ -1717,7 +1751,16 @@ class PilotForegroundService : Service() {
             }
         }
         if (acc != null) {
-            val accOk = acc.typeText(text, clear, submit, mode, delayMs, human)
+            val accOk = acc.typeText(
+                text = text,
+                clear = clear,
+                submit = submit,
+                mode = mode,
+                delayMs = delayMs,
+                human = human,
+                targetX = targetX,
+                targetY = targetY,
+            )
             return accOk to "accessibility"
         }
         if (ime == null) {
@@ -1884,7 +1927,7 @@ class PilotForegroundService : Service() {
             CommandValidator.optBoolean(params, "observeDiff", false)
         if (!want) return null
         val acc = PilotAccessibilityService.instance ?: return null
-        val settleMs = CommandValidator.optInt(params, "settleMs", 0, 2000) ?: 0
+        val settleMs = CommandValidator.optInt(params, "settleMs", 0, 5000) ?: 0
         if (settleMs > 0 && !SafetyGate.awaitDelayUnlessPaused(settleMs.toLong())) {
             throw PausedByUserException()
         }

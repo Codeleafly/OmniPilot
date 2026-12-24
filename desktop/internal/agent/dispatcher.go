@@ -442,23 +442,28 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 			d.state().recordActionError(env.ActionID, err)
 			return nil, err
 		}
+		var matchedLabel string
 		if env.Selector != nil {
-			pt, _, rerr := d.resolveSelectorPoint(ctx, env.Selector)
+			pt, lbl, rerr := d.resolveSelectorPoint(ctx, env.Selector)
 			if rerr != nil {
 				d.state().recordActionError(env.ActionID, rerr)
 				return nil, rerr
 			}
+			matchedLabel = lbl
 			if err := d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: 50}); err != nil {
 				d.state().recordActionError(env.ActionID, err)
 				return nil, err
 			}
-			d.Gate.AwaitDelayUnlessPaused(ctx, 80*time.Millisecond)
+			d.Gate.AwaitDelayUnlessPaused(ctx, 120*time.Millisecond)
 		}
 		if err := d.Driver.TypeText(ctx, p); err != nil {
 			d.state().recordActionError(env.ActionID, err)
 			return nil, err
 		}
 		res := map[string]any{"typed": true, "length": len(p.Text), "mode": p.Mode}
+		if matchedLabel != "" {
+			res["matched"] = matchedLabel
+		}
 		d.maybeAttachObserve(ctx, sender, id, env, res)
 		if env.ActionID != "" {
 			d.state().setAction(env.ActionID, "executed", res, nil)

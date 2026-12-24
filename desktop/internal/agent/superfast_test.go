@@ -17,12 +17,15 @@ import (
 func TestBuildCompactSnapshotAndMatchSelector(t *testing.T) {
 	elems := []protocol.UiElementDto{
 		{ClassName: "Panel", Center: protocol.PointDto{X: 0, Y: 0}},
-		{ClassName: "Button", Text: "Send", Clickable: true, Center: protocol.PointDto{X: 100, Y: 200}},
+		{ClassName: "Button", Text: "Send", Clickable: true, Focused: true, Center: protocol.PointDto{X: 100, Y: 200}},
 		{ClassName: "Button", Text: "Send Later", Clickable: true, Center: protocol.PointDto{X: 200, Y: 200}},
 	}
 	snap := buildCompactSnapshot(elems, "Chat", true, false, 50)
 	if len(snap.Elements) != 2 {
 		t.Fatalf("expected 2 compact elements, got %d", len(snap.Elements))
+	}
+	if snap.Elements[0]["focused"] != true {
+		t.Fatalf("expected focused=true to be preserved in compact snapshot, got %#v", snap.Elements[0])
 	}
 	if snap.Hash == "" {
 		t.Fatalf("expected non-empty snapshot hash")

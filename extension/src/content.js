@@ -1298,7 +1298,22 @@
     if (typeof params?.text !== 'string') {
       throw invalidPayload('type requires string "text".');
     }
-    const el = deepActiveElement();
+    let el = deepActiveElement();
+    if (params.targetPoint && Number.isFinite(params.targetPoint.x) && Number.isFinite(params.targetPoint.y)) {
+      const hit = deepElementFromPoint(params.targetPoint.x, params.targetPoint.y);
+      const targetEditable = isElementEditable(hit)
+        ? hit
+        : (hit?.closest?.('input, textarea, [contenteditable="true"], [contenteditable=""]')
+          || (hit?.tagName === 'LABEL' && hit.control ? hit.control : null));
+      if (targetEditable && isElementEditable(targetEditable) && el !== targetEditable && !targetEditable.contains?.(el)) {
+        try {
+          targetEditable.focus({ preventScroll: true });
+        } catch {
+          // Ignore focus error
+        }
+        el = targetEditable;
+      }
+    }
     if (!isElementEditable(el)) {
       return makeError(
         'ERR_TARGET_NOT_FOUND',

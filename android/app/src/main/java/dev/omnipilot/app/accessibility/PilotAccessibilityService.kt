@@ -266,6 +266,76 @@ class PilotAccessibilityService : AccessibilityService() {
         return a11yFocused != null && isEditableNode(a11yFocused)
     }
 
+    /**
+     * Checks whether the currently focused editable node contains (x, y) within a small tolerance.
+     * Prevents focus-leak bugs where a previously focused field (e.g. Title) reports focused while
+     * tapping a different editable field (e.g. Body).
+     */
+    fun hasFocusedEditableAt(x: Int, y: Int, tolerancePx: Int = 24): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val inputFocused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (inputFocused != null && isEditableNode(inputFocused) && nodeContainsPoint(inputFocused, x, y, tolerancePx)) {
+            return true
+        }
+        val a11yFocused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) }.getOrNull()
+        return a11yFocused != null && isEditableNode(a11yFocused) && nodeContainsPoint(a11yFocused, x, y, tolerancePx)
+    }
+
+    /**
+     * Directly focuses/clicks the smallest visible editable node containing (x, y).
+     */
+    fun focusEditableAt(x: Int, y: Int, tolerancePx: Int = 24): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val target = findEditableAt(root, x, y, tolerancePx) ?: return false
+        if (target.isFocused && isEditableNode(target)) return true
+        val clicked = target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        val focused = target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        target.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        return clicked || focused
+    }
+
+    private fun nodeContainsPoint(node: AccessibilityNodeInfo, x: Int, y: Int, tolerancePx: Int): Boolean {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0) return false
+        return x >= rect.left - tolerancePx &&
+            x <= rect.right + tolerancePx &&
+            y >= rect.top - tolerancePx &&
+            y <= rect.bottom + tolerancePx
+    }
+
+    private fun findEditableAt(
+        root: AccessibilityNodeInfo,
+        x: Int,
+        y: Int,
+        tolerancePx: Int = 24,
+    ): AccessibilityNodeInfo? {
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        var visited = 0
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 60 || visited >= 1500) return
+            visited++
+            if (!node.isVisibleToUser) return
+            if (node.isEnabled && isEditableNode(node) && nodeContainsPoint(node, x, y, tolerancePx)) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val area = rect.width().toLong() * rect.height().toLong()
+                if (area in 1 until bestArea) {
+                    bestArea = area
+                    best = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                if (visited >= 1500) break
+                val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+                walk(child, depth + 1)
+            }
+        }
+        walk(root, 0)
+        return best
+    }
+
     fun isWebViewContext(): Boolean {
         val pkg = getCurrentPackage()?.lowercase().orEmpty()
         if (pkg.contains("chrome") ||
@@ -554,13 +624,25 @@ class PilotAccessibilityService : AccessibilityService() {
         mode: String = "auto",
         delayMs: Long = 0L,
         human: Boolean = false,
+        targetX: Int? = null,
+        targetY: Int? = null,
     ): Boolean {
         if (SafetyGate.isPaused.value) throw PausedByUserException()
 
+        val hasTargetPoint = targetX != null && targetY != null
         val normalizedMode = mode.lowercase()
         val initialTarget = withContext(Dispatchers.Main) {
             val root = rootInActiveWindow ?: return@withContext null
-            val node = findFocusNode(root) ?: findFirstEditable(root) ?: return@withContext null
+            val node = if (hasTargetPoint) {
+                findEditableAt(root, targetX!!, targetY!!)
+                    ?: run {
+                        val focused = findFocusNode(root)
+                        if (focused != null && nodeContainsPoint(focused, targetX, targetY, 48)) focused else null
+                    }
+                    ?: return@withContext null
+            } else {
+                findFocusNode(root) ?: findFirstEditable(root) ?: return@withContext null
+            }
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             node
         } ?: return false

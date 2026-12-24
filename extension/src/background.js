@@ -1640,7 +1640,7 @@ async function executeCommand(id, command, params = {}) {
         matchedLabel = el.text || el.contentDesc || el.ref;
         if (command === 'type') {
           await sendTabCommand(tab.id, 'tap', { x: el.center.x, y: el.center.y, durationMs: 50 });
-          dispatchParams = { ...dispatchParams };
+          dispatchParams = { ...dispatchParams, targetPoint: { x: el.center.x, y: el.center.y } };
           delete dispatchParams.selector;
         } else {
           dispatchParams = { ...dispatchParams, x: el.center.x, y: el.center.y };

@@ -601,3 +601,119 @@ test('omni_workflow includes failed step error details and finalObserve snapshot
     await fs.rm(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('MCP omni_launch waits for foreground package change and skips transient empty frames', async () => {
+  const tmpHome = await makeTempDir();
+  let obsCalls = 0;
+  const prevSnap = {
+    activePackage: 'com.termux',
+    activeWindow: 'Termux',
+    elements: [{ ref: 'e1', text: 'shell', center: { x: 100, y: 100 } }],
+    hash: 'prev-termux-hash',
+  };
+
+  const handler = createMcpMessageHandler({
+    stateDir: tmpHome,
+    ipcSend: async (req) => {
+      if (req.action === 'daemon.observe_cache') {
+        if (req.params?.action === 'get') return { ok: true, data: { snapshot: prevSnap } };
+        return { ok: true, data: {} };
+      }
+      if (req.action === 'launch') {
+        return { ok: true, data: { launched: req.params.packageName } };
+      }
+      if (req.action === 'observe') {
+        obsCalls += 1;
+        // Poll 1: still old package (empty transition frame)
+        if (obsCalls === 1) {
+          return { ok: true, data: { activePackage: 'com.termux', elements: [] } };
+        }
+        // Poll 2: still old package (empty transition frame again — must NOT settle!)
+        if (obsCalls === 2) {
+          return { ok: true, data: { activePackage: 'com.termux', elements: [] } };
+        }
+        // Poll 3: new app switching in, still 0 elements
+        if (obsCalls === 3) {
+          return { ok: true, data: { activePackage: 'com.google.android.keep', elements: [] } };
+        }
+        // Poll 4+: new app fully rendered
+        return {
+          ok: true,
+          data: {
+            activePackage: 'com.google.android.keep',
+            elements: [{ text: 'Create note', contentDesc: 'New text note', clickable: true, center: { x: 900, y: 2000 } }],
+          },
+        };
+      }
+      return { ok: false, error: { code: ERROR_CODES.ERR_INTERNAL, message: `unexpected ${req.action}` } };
+    },
+  });
+
+  try {
+    const res = await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'omni_launch', arguments: { packageName: 'com.google.android.keep', speed: 'fast' } },
+    });
+    assert.equal(res.result.isError, false);
+    assert.equal(res.result.structuredContent.observation.activePackage, 'com.google.android.keep');
+    assert.equal(res.result.structuredContent.observation.elementCount, 1);
+    assert.ok(obsCalls >= 4, `expected at least 4 observe polls, got ${obsCalls}`);
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('MCP omni_key BACK retries transient empty UI frames instead of returning empty immediately', async () => {
+  const tmpHome = await makeTempDir();
+  let obsCalls = 0;
+  const prevSnap = {
+    activePackage: 'com.google.android.keep',
+    elements: [{ ref: 'e1', text: 'Title', editable: true, center: { x: 200, y: 300 } }],
+    hash: 'keep-editor-hash',
+  };
+
+  const handler = createMcpMessageHandler({
+    stateDir: tmpHome,
+    ipcSend: async (req) => {
+      if (req.action === 'daemon.observe_cache') {
+        if (req.params?.action === 'get') return { ok: true, data: { snapshot: prevSnap } };
+        return { ok: true, data: {} };
+      }
+      if (req.action === 'key') {
+        return { ok: true, data: { performed: true, key: 'BACK' } };
+      }
+      if (req.action === 'observe') {
+        obsCalls += 1;
+        // Two consecutive empty mid-animation frames must NOT short-circuit smartSettle
+        if (obsCalls <= 2) {
+          return { ok: true, data: { activePackage: 'com.google.android.keep', elements: [] } };
+        }
+        return {
+          ok: true,
+          data: {
+            activePackage: 'com.google.android.keep',
+            elements: [{ text: 'Saved note', clickable: true, center: { x: 300, y: 500 } }],
+          },
+        };
+      }
+      return { ok: false, error: { code: ERROR_CODES.ERR_INTERNAL, message: `unexpected ${req.action}` } };
+    },
+  });
+
+  try {
+    const res = await handler.handleMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'omni_key', arguments: { key: 'BACK', speed: 'normal' } },
+    });
+    assert.equal(res.result.isError, false);
+    assert.equal(res.result.structuredContent.observation.elementCount, 1);
+    assert.match(res.result.content[0].text, /Saved note/);
+    assert.ok(obsCalls >= 3, `expected at least 3 observe polls, got ${obsCalls}`);
+  } finally {
+    await fs.rm(tmpHome, { recursive: true, force: true });
+  }
+});

@@ -314,6 +314,7 @@ export async function smartSettleObserve({
   prevSnapshot = null,
   diff = false,
   maxWaitMs = 1000,
+  expectContextChange = false,
   pollIntervalMs = 80,
   interactiveOnly = false,
   maxElements = 200,
@@ -322,6 +323,9 @@ export async function smartSettleObserve({
   const start = Date.now();
   let lastHash = null;
   let lastObs = null;
+  const prevPkg = prevSnapshot?.activePackage || null;
+  const prevWin = prevSnapshot?.activeWindow || null;
+  const prevHadElements = Array.isArray(prevSnapshot?.elements) && prevSnapshot.elements.length > 0;
 
   if (maxWaitMs <= 0) {
     return fetchObservation({ target, compact: true, diff, interactiveOnly, maxElements, timeoutMs });
@@ -338,8 +342,33 @@ export async function smartSettleObserve({
     });
     lastObs = obs;
 
+    const elapsed = Date.now() - start;
+    const elemCount = typeof obs.elementCount === 'number'
+      ? obs.elementCount
+      : (Array.isArray(obs.elements) ? obs.elements.length : 0);
+    const isEmpty = elemCount === 0;
+    const hasPrevContext = Boolean(prevPkg || prevWin);
+    const sameContext = hasPrevContext
+      && (obs.activePackage || null) === prevPkg
+      && (obs.activeWindow || null) === prevWin;
+
+    // After launch/open_url, keep polling until foreground package/window switches.
+    if (expectContextChange && sameContext && elapsed < Math.min(maxWaitMs, 2200)) {
+      lastHash = null;
+      await sleep(pollIntervalMs);
+      continue;
+    }
+
+    // Avoid settling on a transient empty frame during window/app transitions.
+    const emptyRetryBudget = expectContextChange ? maxWaitMs : Math.min(maxWaitMs, 1200);
+    if (isEmpty && (expectContextChange || prevHadElements || elapsed < 600) && elapsed < emptyRetryBudget) {
+      lastHash = null;
+      await sleep(pollIntervalMs);
+      continue;
+    }
+
     // Wait briefly if screen hasn't changed yet after an action (up to half budget)
-    if (prevHash && obs.hash === prevHash && Date.now() - start < Math.min(350, maxWaitMs / 2)) {
+    if (prevHash && obs.hash === prevHash && elapsed < Math.min(expectContextChange ? maxWaitMs : 350, maxWaitMs / 2)) {
       await sleep(pollIntervalMs);
       continue;
     }

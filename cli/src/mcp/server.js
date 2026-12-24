@@ -970,10 +970,22 @@ function createMcpContext({
     return { snapshot, binary: res.binary || null, imageMime };
   }
 
-  async function smartSettle({ target, prevHash = null, prevSnapshot = null, diff = false, maxWaitMs = 1000, timeoutMs = DEFAULT_TIMEOUT_MS, signal = undefined }) {
+  async function smartSettle({
+    target,
+    prevHash = null,
+    prevSnapshot = null,
+    diff = false,
+    maxWaitMs = 1000,
+    expectContextChange = false,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal = undefined,
+  }) {
     const start = Date.now();
     let lastHash = null;
     let lastObs = null;
+    const prevPkg = prevSnapshot?.activePackage || null;
+    const prevWin = prevSnapshot?.activeWindow || null;
+    const prevHadElements = Array.isArray(prevSnapshot?.elements) && prevSnapshot.elements.length > 0;
 
     if (maxWaitMs <= 0) {
       return (await fetchObs({ target, compact: true, diff, timeoutMs, signal })).snapshot;
@@ -989,7 +1001,34 @@ function createMcpContext({
       });
       lastObs = snapshot;
 
-      if (prevHash && snapshot.hash === prevHash && Date.now() - start < Math.min(350, maxWaitMs / 2)) {
+      const elapsed = Date.now() - start;
+      const elemCount = typeof snapshot.elementCount === 'number'
+        ? snapshot.elementCount
+        : (Array.isArray(snapshot.elements) ? snapshot.elements.length : 0);
+      const isEmpty = elemCount === 0;
+      const hasPrevContext = Boolean(prevPkg || prevWin);
+      const sameContext = hasPrevContext
+        && (snapshot.activePackage || null) === prevPkg
+        && (snapshot.activeWindow || null) === prevWin;
+
+      // After launch/open_url, keep polling until foreground package/window actually switches
+      // (bounded by maxWaitMs) so callers don't receive the old app's stale observation.
+      if (expectContextChange && sameContext && elapsed < Math.min(maxWaitMs, 2200)) {
+        lastHash = null;
+        await sleep(80, signal);
+        continue;
+      }
+
+      // Avoid settling on a transient empty frame during window/app transitions (e.g. BACK, HOME, launch).
+      const emptyRetryBudget = expectContextChange ? maxWaitMs : Math.min(maxWaitMs, 1200);
+      if (isEmpty && (expectContextChange || prevHadElements || elapsed < 600) && elapsed < emptyRetryBudget) {
+        lastHash = null;
+        await sleep(80, signal);
+        continue;
+      }
+
+      // Wait briefly if screen hasn't changed yet after an action (up to half budget).
+      if (prevHash && snapshot.hash === prevHash && elapsed < Math.min(expectContextChange ? maxWaitMs : 350, maxWaitMs / 2)) {
         await sleep(80, signal);
         continue;
       }
@@ -1067,7 +1106,15 @@ function createMcpContext({
     return matches[0];
   }
 
-  async function runMutatingAction({ action, params, args, summary, defaultSettleOverride = undefined, signal }) {
+  async function runMutatingAction({
+    action,
+    params,
+    args,
+    summary,
+    defaultSettleOverride = undefined,
+    expectContextChange = false,
+    signal,
+  }) {
     const target = resolveTarget(args.target);
     const speed = args.speed !== undefined ? assertString(args.speed, 'speed') : undefined;
     if (speed !== undefined) {
@@ -1132,6 +1179,7 @@ function createMcpContext({
         prevSnapshot,
         diff: observeDiff,
         maxWaitMs: speedToSettleMs(speed || 'normal', settleMs ?? defaultSettleOverride),
+        expectContextChange,
         timeoutMs,
         signal,
       }).catch(() => null);
@@ -1540,7 +1588,8 @@ function createMcpContext({
           params,
           args,
           summary: `Launched ${app || component || packageName}`,
-          defaultSettleOverride: args.speed === 'fast' ? 600 : 1400,
+          defaultSettleOverride: args.speed === 'fast' ? 2500 : 3000,
+          expectContextChange: true,
           signal,
         });
       }
@@ -1552,7 +1601,8 @@ function createMcpContext({
           params: { url },
           args,
           summary: `Opened URL: ${url}`,
-          defaultSettleOverride: args.speed === 'fast' ? 600 : 1400,
+          defaultSettleOverride: args.speed === 'fast' ? 2500 : 3000,
+          expectContextChange: true,
           signal,
         });
       }

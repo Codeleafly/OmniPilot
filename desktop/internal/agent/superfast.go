@@ -163,8 +163,8 @@ func (d *Dispatcher) maybeAttachObserve(ctx context.Context, sender BinarySender
 	}
 	if env.SettleMs != nil && *env.SettleMs > 0 {
 		wait := *env.SettleMs
-		if wait > 2000 {
-			wait = 2000
+		if wait > 5000 {
+			wait = 5000
 		}
 		d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(wait)*time.Millisecond)
 	}
@@ -294,6 +294,9 @@ func buildCompactSnapshot(elems []protocol.UiElementDto, activeWin string, compa
 		}
 		if el.Checked {
 			item["checked"] = true
+		}
+		if el.Focused {
+			item["focused"] = true
 		}
 		if !el.Enabled {
 			item["enabled"] = false
