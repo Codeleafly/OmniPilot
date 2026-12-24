@@ -1829,14 +1829,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await setPausedState(!runtime.paused);
         return { ok: true, state: await getPublicState() };
       case 'omnipilot_popup_update_settings': {
-        if (typeof message.connectUrl === 'string') runtime.connectUrl = message.connectUrl;
-        if (typeof message.allowInsecureWs === 'boolean') runtime.allowInsecureWs = message.allowInsecureWs;
-        if (typeof message.confirmSensitive === 'boolean') runtime.confirmSensitive = message.confirmSensitive;
-        if (typeof message.allowEval === 'boolean') runtime.allowEval = message.allowEval;
-        if (typeof message.includeAllNodes === 'boolean') runtime.includeAllNodes = message.includeAllNodes;
+        let shouldPushStatus = false;
+        let shouldBroadcast = false;
+        if (typeof message.connectUrl === 'string' && message.connectUrl !== runtime.connectUrl) {
+          runtime.connectUrl = message.connectUrl;
+        }
+        if (typeof message.allowInsecureWs === 'boolean' && message.allowInsecureWs !== runtime.allowInsecureWs) {
+          runtime.allowInsecureWs = message.allowInsecureWs;
+          shouldBroadcast = true;
+          shouldPushStatus = true;
+        }
+        if (typeof message.confirmSensitive === 'boolean' && message.confirmSensitive !== runtime.confirmSensitive) {
+          runtime.confirmSensitive = message.confirmSensitive;
+          shouldBroadcast = true;
+          shouldPushStatus = true;
+        }
+        if (typeof message.allowEval === 'boolean' && message.allowEval !== runtime.allowEval) {
+          runtime.allowEval = message.allowEval;
+          shouldBroadcast = true;
+          shouldPushStatus = true;
+        }
+        if (typeof message.includeAllNodes === 'boolean' && message.includeAllNodes !== runtime.includeAllNodes) {
+          runtime.includeAllNodes = message.includeAllNodes;
+          shouldBroadcast = true;
+          shouldPushStatus = true;
+        }
         await persistSettings();
+        if (shouldBroadcast) broadcastState();
+        if (shouldPushStatus) await pushDeviceStatus();
+        return { ok: true, state: await getPublicState() };
+      }
+      case 'omnipilot_popup_clear_logs': {
+        runtime.recentLogs = [];
         broadcastState();
-        await pushDeviceStatus();
+        return { ok: true, state: await getPublicState() };
+      }
+      case 'omnipilot_popup_clear_error': {
+        runtime.lastError = null;
+        broadcastState();
         return { ok: true, state: await getPublicState() };
       }
       case 'omnipilot_popup_resolve_confirm': {

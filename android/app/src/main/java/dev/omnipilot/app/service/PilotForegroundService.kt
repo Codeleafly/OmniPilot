@@ -111,7 +111,22 @@ class PilotForegroundService : Service() {
         private val _connectionStatus = MutableStateFlow(ConnectionUiStatus())
         val connectionStatus: StateFlow<ConnectionUiStatus> = _connectionStatus.asStateFlow()
 
+        private val _keepAwakeMode = MutableStateFlow("none")
+        val keepAwakeMode: StateFlow<String> = _keepAwakeMode.asStateFlow()
+
+        @Volatile
+        private var activeInstance: PilotForegroundService? = null
+
         val storageBridge: StorageBridge = FlavorStorageImpl()
+
+        fun clearConnectionError() {
+            val inst = activeInstance
+            if (inst != null && inst.isClientInitialized()) {
+                inst.wsClient.clearError()
+            } else {
+                _connectionStatus.value = _connectionStatus.value.copy(errorMessage = null)
+            }
+        }
 
         fun startConnect(context: Context, url: String, allowInsecureWs: Boolean) {
             val intent = Intent(context, PilotForegroundService::class.java).apply {
@@ -154,9 +169,20 @@ class PilotForegroundService : Service() {
     private var lastObservedRefs: Map<String, dev.omnipilot.app.protocol.PointDto> = emptyMap()
     @Volatile
     private var isForegroundStarted = false
+    @Volatile
+    private var preserveErrorOnDestroy = false
+
+    private fun isClientInitialized(): Boolean = ::wsClient.isInitialized
+
+    private fun syncKeepAwakeMode() {
+        val st = keepAwake.status()
+        val mode = (st["mode"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "none"
+        _keepAwakeMode.value = mode
+    }
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         keepAwake = KeepAwakeManager(
             this,
             object : KeepAwakeOverlayBridge {
@@ -188,9 +214,11 @@ class PilotForegroundService : Service() {
                     if (!SafetyGate.isPaused.value) {
                         keepAwake.acquire(timeoutMin = 10)
                     }
+                    syncKeepAwakeMode()
                     pushDeviceStatus()
                 } else if (st.state == ConnectionState.DISCONNECTED) {
                     keepAwake.releaseAll()
+                    syncKeepAwakeMode()
                 }
             }
         }
@@ -199,6 +227,7 @@ class PilotForegroundService : Service() {
                 if (paused) {
                     keepAwake.releaseAll()
                 }
+                syncKeepAwakeMode()
                 if (isForegroundStarted) {
                     updateNotification()
                 }
@@ -213,6 +242,7 @@ class PilotForegroundService : Service() {
         serviceScope.launch {
             PilotAccessibilityService.isConnected.collectLatest {
                 keepAwake.syncOverlay()
+                syncKeepAwakeMode()
                 pushDeviceStatus()
             }
         }
@@ -226,6 +256,7 @@ class PilotForegroundService : Service() {
 
         when (intent.action) {
             ACTION_CONNECT -> {
+                preserveErrorOnDestroy = false
                 startForegroundSafe(
                     includeProjection = ScreenCaptureManager.hasProjection.value,
                     includeMicIfGranted = true,
@@ -233,6 +264,15 @@ class PilotForegroundService : Service() {
                 val url = intent.getStringExtra(EXTRA_URL).orEmpty()
                 val allowInsecure = intent.getBooleanExtra(EXTRA_ALLOW_INSECURE_WS, false)
                 wsClient.connect(url, allowInsecure)
+                val afterConnect = wsClient.status.value
+                if (afterConnect.state == ConnectionState.DISCONNECTED && !afterConnect.errorMessage.isNullOrBlank()) {
+                    preserveErrorOnDestroy = true
+                    _connectionStatus.value = afterConnect
+                    SafetyGate.recordLog("Connect blocked", false)
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    isForegroundStarted = false
+                    stopSelf()
+                }
             }
 
             ACTION_DISCONNECT -> {
@@ -300,19 +340,26 @@ class PilotForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        val preservedStatus = if (preserveErrorOnDestroy) _connectionStatus.value else ConnectionUiStatus()
+        serviceScope.cancel()
         keepAwake.releaseAll()
+        _keepAwakeMode.value = "none"
         wsClient.disconnect(clearCredentials = true)
         ScreenCaptureManager.releaseProjection()
         SafetyGate.cancelPendingConfirmation()
         cancelConfirmationNotification()
-        _connectionStatus.value = ConnectionUiStatus()
+        _connectionStatus.value = preservedStatus
         isForegroundStarted = false
-        serviceScope.cancel()
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         super.onDestroy()
     }
 
     private fun shutdownService() {
+        preserveErrorOnDestroy = false
         keepAwake.releaseAll()
+        _keepAwakeMode.value = "none"
         wsClient.disconnect(clearCredentials = true)
         ScreenCaptureManager.releaseProjection()
         SafetyGate.cancelPendingConfirmation()
@@ -626,7 +673,7 @@ class PilotForegroundService : Service() {
 
                 "screen_keep_awake" -> {
                     val act = CommandValidator.requireString(params, "action")
-                    when (act) {
+                    val res = when (act) {
                         "on" -> {
                             val mins = CommandValidator.optInt(params, "timeoutMin", 1, 120) ?: 10
                             keepAwake.acquire(mins)
@@ -635,6 +682,8 @@ class PilotForegroundService : Service() {
                         "status" -> keepAwake.status()
                         else -> throw IllegalArgumentException("screen_keep_awake action must be on, off, or status.")
                     }
+                    syncKeepAwakeMode()
+                    res
                 }
 
                 "observe" -> {

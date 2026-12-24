@@ -113,6 +113,10 @@ object SafetyGate {
         _recentLogs.update { (listOf(entry) + it).take(25) }
     }
 
+    fun clearLogs() {
+        _recentLogs.value = emptyList()
+    }
+
     private val confirmationMutex = Mutex()
 
     /**
