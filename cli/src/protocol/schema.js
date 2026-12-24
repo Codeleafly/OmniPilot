@@ -48,6 +48,10 @@ export const DEVICE_COMMANDS = new Set([
   'two_finger_swipe',
   'rotate',
   'combo',
+  'draw',
+  'region_hash',
+  'fill_form',
+  'highlight',
   'type',
   'key',
   'launch',
@@ -196,7 +200,7 @@ export const COMBO_STEP_TYPES = new Set(['tap', 'click', 'move', 'scroll', 'swip
 export const SCREENSHOT_METHODS = new Set(['auto', 'accessibility', 'projection', 'desktop', 'browser']);
 export const SCREENSHOT_FORMATS = new Set(['png', 'jpeg']);
 export const OBSERVE_SCREENSHOT_MODES = new Set(['none', 'thumb', 'full']);
-export const OBSERVE_FORMATS = new Set(['json', 'text']);
+export const OBSERVE_FORMATS = new Set(['json', 'text', 'dense']);
 export const SPEED_TIERS = new Set(['fast', 'normal', 'human']);
 export const SCREEN_KEEP_AWAKE_ACTIONS = new Set(['on', 'off', 'status']);
 export const WORKFLOW_STEP_TYPES = new Set([
@@ -206,12 +210,32 @@ export const WORKFLOW_STEP_TYPES = new Set([
   'type_selector',
   'tap',
   'type',
+  'type_batch',
+  'select_all_replace',
+  'fill_form',
   'key',
   'hotkey',
   'swipe',
   'scroll',
+  'scroll_to',
+  'dismiss_if',
+  'dismiss_keyboard',
   'wait_for',
   'wait_ms',
+  'wait_stable',
+  'burst_tap',
+  'draw',
+  'region_hash',
+  'highlight',
+  'if_visible',
+  'if_not_visible',
+  'repeat_until',
+  'retry',
+  'assert_changed',
+  'assert_text',
+  'assert_not_text',
+  'assert_pkg',
+  'back_until_pkg',
   'screenshot',
   'open_url',
   'clipboard',
@@ -416,6 +440,9 @@ function assertHumanJitter(params, prefix = '') {
   if (params.returnObserve !== undefined) assertOptionalBoolean(params.returnObserve, `${prefix}returnObserve`);
   if (params.observeDiff !== undefined) assertOptionalBoolean(params.observeDiff, `${prefix}observeDiff`);
   if (params.settleMs !== undefined) assertInt(params.settleMs, `${prefix}settleMs`, 0, 5000);
+  if (params.expectHash !== undefined && (typeof params.expectHash !== 'string' || params.expectHash.length > 64)) {
+    throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}expectHash must be a string (<= 64 chars).`);
+  }
   if (params.speed !== undefined && (typeof params.speed !== 'string' || !SPEED_TIERS.has(params.speed))) {
     throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `Invalid ${prefix}speed "${params.speed}". Allowed: fast, normal, human.`);
   }
@@ -935,6 +962,81 @@ export function validateCommandParams(command, params = {}) {
               throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}clipboard set requires string "text".`);
             }
             break;
+          case 'type_batch':
+            if (!Array.isArray(step.items) || step.items.length === 0) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}type_batch requires non-empty "items" array.`);
+            }
+            break;
+          case 'select_all_replace':
+            validateTypeParams(step, prefix);
+            break;
+          case 'fill_form':
+            if (!Array.isArray(step.fields) || step.fields.length === 0) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}fill_form requires non-empty "fields" array.`);
+            }
+            break;
+          case 'scroll_to':
+          case 'dismiss_if':
+            validateSelector(step.selector, prefix);
+            break;
+          case 'dismiss_keyboard':
+          case 'assert_changed':
+            break;
+          case 'wait_stable':
+            if (step.timeoutMs !== undefined) assertInt(step.timeoutMs, `${prefix}timeoutMs`, 50, 30_000);
+            break;
+          case 'burst_tap':
+            assertInt(step.x, `${prefix}x`, 0, 100_000);
+            assertInt(step.y, `${prefix}y`, 0, 100_000);
+            assertInt(step.count, `${prefix}count`, 1, MAX_COMBO_STEPS);
+            break;
+          case 'draw':
+            if ((!Array.isArray(step.ops) || step.ops.length === 0) && (!Array.isArray(step.strokes) || step.strokes.length === 0)) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}draw requires non-empty "ops" or "strokes" array.`);
+            }
+            break;
+          case 'region_hash':
+            assertInt(step.x, `${prefix}x`, 0, 100_000);
+            assertInt(step.y, `${prefix}y`, 0, 100_000);
+            assertInt(step.w, `${prefix}w`, 1, 100_000);
+            assertInt(step.h, `${prefix}h`, 1, 100_000);
+            break;
+          case 'highlight':
+            assertInt(step.x, `${prefix}x`, 0, 100_000);
+            assertInt(step.y, `${prefix}y`, 0, 100_000);
+            break;
+          case 'if_visible':
+          case 'if_not_visible':
+            validateSelector(step.selector, prefix);
+            if (!Array.isArray(step.then)) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}${step.type} requires "then" array.`);
+            }
+            break;
+          case 'repeat_until':
+            validateSelector(step.selector, prefix);
+            if (!Array.isArray(step.steps) || step.steps.length === 0) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}repeat_until requires non-empty "steps" array.`);
+            }
+            if (step.maxIters !== undefined) assertInt(step.maxIters, `${prefix}maxIters`, 1, 100);
+            break;
+          case 'retry':
+            if (!Array.isArray(step.steps) || step.steps.length === 0) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}retry requires non-empty "steps" array.`);
+            }
+            if (step.attempts !== undefined) assertInt(step.attempts, `${prefix}attempts`, 1, 10);
+            break;
+          case 'assert_text':
+          case 'assert_not_text':
+            if (typeof step.text !== 'string' || step.text.length === 0) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}${step.type} requires non-empty "text".`);
+            }
+            break;
+          case 'assert_pkg':
+          case 'back_until_pkg':
+            if (typeof step.packageName !== 'string' || step.packageName.length === 0) {
+              throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `${prefix}${step.type} requires non-empty "packageName".`);
+            }
+            break;
         }
       }
       break;
@@ -1308,6 +1410,56 @@ export function validateCommandParams(command, params = {}) {
     }
     case 'device_info':
       break;
+    case 'draw': {
+      const hasOps = Array.isArray(params.ops) && params.ops.length > 0;
+      const hasStrokes = Array.isArray(params.strokes) && params.strokes.length > 0;
+      if (!hasOps && !hasStrokes) {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'draw requires non-empty "ops" or "strokes" array.');
+      }
+      if (params.batchSize !== undefined) assertInt(params.batchSize, 'batchSize', 1, 10);
+      if (params.gapMs !== undefined) assertInt(params.gapMs, 'gapMs', 0, 500);
+      if (params.width !== undefined) assertInt(params.width, 'width', 1, 100_000);
+      if (params.height !== undefined) assertInt(params.height, 'height', 1, 100_000);
+      break;
+    }
+    case 'region_hash': {
+      assertInt(params.x, 'x', 0, 100_000);
+      assertInt(params.y, 'y', 0, 100_000);
+      assertInt(params.w, 'w', 1, 100_000);
+      assertInt(params.h, 'h', 1, 100_000);
+      if (params.prevHash !== undefined && typeof params.prevHash !== 'string') {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'region_hash "prevHash" must be a string.');
+      }
+      break;
+    }
+    case 'fill_form': {
+      if (!Array.isArray(params.fields) || params.fields.length === 0 || params.fields.length > 40) {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'fill_form requires "fields" array of 1..40 entries.');
+      }
+      for (const [idx, field] of params.fields.entries()) {
+        if (!isPlainObject(field)) {
+          throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `fill_form fields[${idx}] must be an object.`);
+        }
+        validateSelector(field.selector, `fields[${idx}].`);
+        if (typeof field.text !== 'string') {
+          throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, `fill_form fields[${idx}].text must be a string.`);
+        }
+        assertOptionalBoolean(field.clear, `fields[${idx}].clear`);
+      }
+      assertOptionalBoolean(params.submit, 'submit');
+      if (params.submitSelector !== undefined) validateSelector(params.submitSelector, 'submitSelector.');
+      break;
+    }
+    case 'highlight': {
+      assertInt(params.x, 'x', 0, 100_000);
+      assertInt(params.y, 'y', 0, 100_000);
+      if (params.radius !== undefined) assertInt(params.radius, 'radius', 6, 300);
+      if (params.durationMs !== undefined) assertInt(params.durationMs, 'durationMs', 50, 5000);
+      if (params.color !== undefined && typeof params.color !== 'string') {
+        throw new ProtocolError(ERROR_CODES.ERR_INVALID_PAYLOAD, 'highlight "color" must be a string.');
+      }
+      break;
+    }
   }
 }
 
@@ -1367,7 +1519,9 @@ export function validateIpcRequest(req) {
     req.action !== 'daemon.devices' &&
     req.action !== 'daemon.pair' &&
     req.action !== 'daemon.action_status' &&
-    req.action !== 'daemon.observe_cache'
+    req.action !== 'daemon.observe_cache' &&
+    req.action !== 'daemon.history' &&
+    req.action !== 'daemon.observe_wait'
   ) {
     validateCommandParams(req.action, req.params ?? {});
   }

@@ -1515,7 +1515,9 @@ async function executeCommand(id, command, params = {}) {
       const hashInput = [
         obs.activePackage || '',
         obs.activeWindow || '',
-        ...(Array.isArray(obs.elements) ? obs.elements : []).map((el) => `${el.text || ''}|${el.contentDesc || ''}|${el.resourceId || ''}|${el.center?.x ?? ''},${el.center?.y ?? ''}`),
+        ...(Array.isArray(obs.elements) ? obs.elements : []).map(
+          (el) => `${el.text || ''}|${el.contentDesc || ''}|${el.resourceId || ''}|${el.center?.x ?? ''},${el.center?.y ?? ''}|${el.clickable ? 1 : 0}${el.editable ? 1 : 0}${el.checked ? 1 : 0}${el.focused ? 1 : 0}${el.enabled === false ? 0 : 1}`,
+        ),
       ].join('\n');
       const hash = (await sha256Hex(hashInput)).slice(0, 16);
       const prev = lastObserveSnapshot;
@@ -1580,6 +1582,27 @@ async function executeCommand(id, command, params = {}) {
             data = await executeCommand(id, 'key', step);
           } else if (step.type === 'capture_series') {
             data = await executeCommand(id, 'screenshot', step);
+          } else if (step.type === 'dismiss_keyboard') {
+            data = await executeCommand(id, 'key', { key: 'ESCAPE' });
+          } else if (step.type === 'select_all_replace') {
+            data = await executeCommand(id, 'type', { ...step, clear: true });
+          } else if (step.type === 'type_batch') {
+            const items = Array.isArray(step.items) ? step.items : [];
+            for (const txt of items) await executeCommand(id, 'type', { text: String(txt) });
+            data = { count: items.length };
+          } else if (step.type === 'if_visible' || step.type === 'if_not_visible') {
+            const obs = await executeCommand(id, 'observe', { compact: true });
+            const found = (obs?.elements || []).some((e) => {
+              if (step.selector?.text) return String(e.text || '').toLowerCase().includes(step.selector.text.toLowerCase());
+              if (step.selector?.resourceId) return String(e.resourceId || '').includes(step.selector.resourceId);
+              if (step.selector?.contentDesc) return String(e.contentDesc || '').toLowerCase().includes(step.selector.contentDesc.toLowerCase());
+              return false;
+            });
+            const want = step.type === 'if_visible' ? found : !found;
+            const branch = want ? step.then : step.else;
+            data = Array.isArray(branch) && branch.length > 0
+              ? await executeCommand(id, 'workflow', { steps: branch, finalObserve: false, stopOnError })
+              : { matched: want, skipped: true };
           } else {
             data = await executeCommand(id, step.type, step);
           }
@@ -1664,7 +1687,11 @@ async function executeCommand(id, command, params = {}) {
     case 'multi_tap':
     case 'joystick':
     case 'two_finger_swipe':
-    case 'rotate': {
+    case 'rotate':
+    case 'draw':
+    case 'region_hash':
+    case 'highlight':
+    case 'fill_form': {
       const tab = await resolveTargetTab();
       assertTabAutomatable(tab);
       const out = await sendTabCommand(tab.id, command, params);

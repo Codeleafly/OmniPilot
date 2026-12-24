@@ -22,6 +22,13 @@ Capture & Fast Perception:
   audio              Record internal system playback audio (or mic) to ./audio_omniC/
 
 Automation & Safety Control:
+  script             Run, lint, profile & manage flat zero-AST OmniScript (.omni) DSL scripts
+  draw               High-speed native batched drawing/painting engine (20 geometry primitives)
+  form               Fast multi-field form fill with focus verification + optional submit
+  region             Compute cropped region hash / watch region for change (gaming/canvas)
+  highlight          Flash click-through target highlight ring overlay on screen
+  query              Instant System 1 UI query (find|exists|count|extract-text|dump-table)
+  history            Inspect recent daemon actions or export them as reusable OmniScript
   workflow           Execute multi-step workflow in one call (agent-side + CLI fallback)
   wait-for           Wait for UI text/desc/package/id without screenshot polling
   action-status      Check idempotency cache status for an action ID
@@ -73,6 +80,13 @@ const COMMANDS = {
   status: async (args) => (await import('../src/commands/device.js')).runStatusCommand(args),
   stop: async (args) => (await import('../src/commands/device.js')).runStopCommand(args),
   observe: async (args) => (await import('../src/commands/superfast.js')).runObserveCommand(args),
+  script: async (args) => (await import('../src/commands/omniscript-cli.js')).runScriptCommand(args),
+  draw: async (args) => (await import('../src/commands/omniscript-cli.js')).runDrawCommand(args),
+  form: async (args) => (await import('../src/commands/omniscript-cli.js')).runFormCommand(args),
+  region: async (args) => (await import('../src/commands/omniscript-cli.js')).runRegionCommand(args),
+  highlight: async (args) => (await import('../src/commands/omniscript-cli.js')).runHighlightCommand(args),
+  query: async (args) => (await import('../src/commands/omniscript-cli.js')).runQueryCommand(args),
+  history: async (args) => (await import('../src/commands/omniscript-cli.js')).runHistoryCommand(args),
   workflow: async (args) => (await import('../src/commands/superfast.js')).runWorkflowCommand(args),
   'wait-for': async (args) => (await import('../src/commands/superfast.js')).runWaitForCommand(args),
   'action-status': async (args) => (await import('../src/commands/superfast.js')).runActionStatusCommand(args),
@@ -147,6 +161,10 @@ function wantsJsonFlag(argv) {
     '--action-id', '--timeout-ms', '--timeout-min', '--keep-screen-on-minutes',
     '--max-width', '--quality', '--format', '--crop', '--frames', '--max-elements', '--max-events',
     '--screenshot', '--settle-ms', '--speed',
+    '--file', '--code', '--show', '--delete', '--export', '--import',
+    '--ops', '--ops-file', '--width', '--height', '--batch-size', '--gap-ms',
+    '--fields', '--submit-selector', '--w', '--h', '--prev-hash', '--color',
+    '--limit', '--save-script',
   ]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];

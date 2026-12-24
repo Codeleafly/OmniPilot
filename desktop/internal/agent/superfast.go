@@ -322,28 +322,61 @@ func computeObserveDiff(prev, curr *observeSnapshot) map[string]any {
 	}
 	keyOf := func(el map[string]any) string {
 		pt, _ := el["center"].(protocol.PointDto)
-		return fmt.Sprintf("%v|%v|%v|%d,%d", el["resourceId"], el["className"], el["text"], pt.X, pt.Y)
+		return fmt.Sprintf("%v|%v|%v|%v|%d,%d", el["resourceId"], el["className"], el["text"], el["contentDesc"], pt.X, pt.Y)
+	}
+	stableID := func(el map[string]any) string {
+		if rid, _ := el["resourceId"].(string); rid != "" {
+			if txt, _ := el["text"].(string); txt != "" {
+				return "id:" + rid + "|" + txt
+			}
+			return "id:" + rid
+		}
+		if txt, _ := el["text"].(string); txt != "" {
+			cls, _ := el["className"].(string)
+			return "lbl:" + cls + "|" + txt
+		}
+		return ""
 	}
 	prevSet := make(map[string]map[string]any, len(prev.Elements))
+	prevStable := make(map[string]map[string]any)
 	for _, el := range prev.Elements {
 		prevSet[keyOf(el)] = el
+		if sid := stableID(el); sid != "" {
+			if _, ok := prevStable[sid]; !ok {
+				prevStable[sid] = el
+			}
+		}
 	}
 	currSet := make(map[string]bool, len(curr.Elements))
+	matchedPrev := make(map[string]bool)
 	added := make([]any, 0)
+	changed := make([]any, 0)
 	for _, el := range curr.Elements {
 		k := keyOf(el)
 		currSet[k] = true
-		if _, ok := prevSet[k]; !ok {
-			added = append(added, el)
+		if _, ok := prevSet[k]; ok {
+			matchedPrev[k] = true
+			continue
 		}
+		if sid := stableID(el); sid != "" {
+			if oldEl, ok := prevStable[sid]; ok {
+				okKey := keyOf(oldEl)
+				if !matchedPrev[okKey] {
+					matchedPrev[okKey] = true
+					changed = append(changed, map[string]any{"ref": el["ref"], "from": oldEl, "to": el})
+					continue
+				}
+			}
+		}
+		added = append(added, el)
 	}
 	removed := make([]any, 0)
 	for k, el := range prevSet {
-		if !currSet[k] {
+		if !currSet[k] && !matchedPrev[k] {
 			removed = append(removed, el)
 		}
 	}
-	return map[string]any{"added": added, "removed": removed, "changed": []any{}}
+	return map[string]any{"added": added, "removed": removed, "changed": changed}
 }
 
 func (d *Dispatcher) executeObserve(ctx context.Context, sender BinarySender, id string, rawParams json.RawMessage) (any, error) {
@@ -380,11 +413,20 @@ func (d *Dispatcher) executeObserve(ctx context.Context, sender BinarySender, id
 		"keepAwake":    st.keepAwakeStatus(),
 	}
 
-	if p.Diff && prev != nil && prev.ActiveWindow == snap.ActiveWindow {
-		diff := computeObserveDiff(prev, &snap)
-		res["full"] = false
-		res["unchanged"] = prev.Hash == snap.Hash
-		res["diff"] = diff
+	if p.Diff {
+		if prev != nil && prev.ActiveWindow == snap.ActiveWindow {
+			diff := computeObserveDiff(prev, &snap)
+			res["full"] = false
+			res["unchanged"] = prev.Hash == snap.Hash
+			res["diff"] = diff
+		} else {
+			res["full"] = true
+			if prev == nil {
+				res["reason"] = "no_previous_snapshot"
+			} else {
+				res["reason"] = "context_changed"
+			}
+		}
 	}
 
 	if p.Screenshot == "thumb" || p.Screenshot == "full" {
@@ -848,6 +890,215 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 			stepData, stepErr = d.execute(ctx, sender, id, "key", rawStep, nil)
 		case "capture_series":
 			stepData, stepErr = d.executeScreenshotEnhanced(ctx, sender, id, rawStep)
+		case "if_visible", "if_not_visible":
+			var br struct {
+				Selector protocol.SelectorSpec `json:"selector"`
+				Then     []json.RawMessage     `json:"then"`
+				Else     []json.RawMessage     `json:"else"`
+			}
+			if err := json.Unmarshal(rawStep, &br); err != nil {
+				stepErr = err
+				break
+			}
+			_, _, rErr := d.resolveSelectorPoint(ctx, &br.Selector)
+			visible := rErr == nil
+			want := visible
+			if hdr.Type == "if_not_visible" {
+				want = !visible
+			}
+			subSteps := br.Else
+			if want {
+				subSteps = br.Then
+			}
+			if len(subSteps) > 0 {
+				rawSub, _ := json.Marshal(map[string]any{"steps": subSteps, "finalObserve": false, "stopOnError": stopOnError})
+				stepData, stepErr = d.executeWorkflow(ctx, sender, id, rawSub)
+			} else {
+				stepData = map[string]any{"matched": want, "skipped": true}
+			}
+		case "retry":
+			var rt struct {
+				Attempts int               `json:"attempts"`
+				Steps    []json.RawMessage `json:"steps"`
+			}
+			if err := json.Unmarshal(rawStep, &rt); err != nil {
+				stepErr = err
+				break
+			}
+			if rt.Attempts <= 0 {
+				rt.Attempts = 2
+			}
+			if rt.Attempts > 10 {
+				rt.Attempts = 10
+			}
+			rawSub, _ := json.Marshal(map[string]any{"steps": rt.Steps, "finalObserve": false, "stopOnError": true})
+			for att := 0; att < rt.Attempts; att++ {
+				if d.Gate.IsPaused() {
+					stepErr = safety.ErrPausedByUser
+					break
+				}
+				stepData, stepErr = d.executeWorkflow(ctx, sender, id, rawSub)
+				if stepErr == nil {
+					break
+				}
+			}
+		case "scroll_to":
+			var sc struct {
+				Selector   protocol.SelectorSpec `json:"selector"`
+				Direction  string                `json:"direction"`
+				MaxScrolls int                   `json:"maxScrolls"`
+			}
+			if err := json.Unmarshal(rawStep, &sc); err != nil {
+				stepErr = err
+				break
+			}
+			if sc.Direction == "" {
+				sc.Direction = "down"
+			}
+			if sc.MaxScrolls <= 0 {
+				sc.MaxScrolls = 8
+			}
+			found := false
+			for s := 0; s <= sc.MaxScrolls; s++ {
+				if _, _, rErr := d.resolveSelectorPoint(ctx, &sc.Selector); rErr == nil {
+					found = true
+					break
+				}
+				if s < sc.MaxScrolls {
+					_ = d.Driver.Scroll(ctx, protocol.ScrollParams{Direction: sc.Direction, Amount: 4})
+					d.Gate.AwaitDelayUnlessPaused(ctx, 120*time.Millisecond)
+				}
+			}
+			if !found {
+				stepErr = fmt.Errorf("%w: scroll_to did not find selector", protocol.CauseTargetNotFound)
+			} else {
+				stepData = map[string]any{"found": true}
+			}
+		case "dismiss_if":
+			var dm struct {
+				Selector protocol.SelectorSpec `json:"selector"`
+			}
+			if err := json.Unmarshal(rawStep, &dm); err != nil {
+				stepErr = err
+				break
+			}
+			if pt, _, rErr := d.resolveSelectorPoint(ctx, &dm.Selector); rErr == nil {
+				stepErr = d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: 50})
+				stepData = map[string]any{"dismissed": stepErr == nil}
+			} else {
+				stepData = map[string]any{"dismissed": false}
+			}
+		case "wait_stable":
+			var ws struct {
+				TimeoutMs int `json:"timeoutMs"`
+			}
+			_ = json.Unmarshal(rawStep, &ws)
+			if ws.TimeoutMs <= 0 {
+				ws.TimeoutMs = 2500
+			}
+			deadline := time.Now().Add(time.Duration(ws.TimeoutMs) * time.Millisecond)
+			prevH := ""
+			for time.Now().Before(deadline) {
+				elems, aw, _ := d.Driver.DumpUITree(ctx, false)
+				snap := buildCompactSnapshot(elems, aw, true, false, 200)
+				if prevH != "" && snap.Hash == prevH {
+					break
+				}
+				prevH = snap.Hash
+				if !d.Gate.AwaitDelayUnlessPaused(ctx, 80*time.Millisecond) {
+					stepErr = safety.ErrPausedByUser
+					break
+				}
+			}
+			stepData = map[string]any{"stableHash": prevH}
+		case "burst_tap":
+			var bt struct {
+				X          int `json:"x"`
+				Y          int `json:"y"`
+				Count      int `json:"count"`
+				IntervalMs int `json:"intervalMs"`
+			}
+			_ = json.Unmarshal(rawStep, &bt)
+			if bt.Count <= 0 {
+				bt.Count = 5
+			}
+			for k := 0; k < bt.Count; k++ {
+				if d.Gate.IsPaused() {
+					stepErr = safety.ErrPausedByUser
+					break
+				}
+				_ = d.Driver.Tap(ctx, protocol.TapParams{X: bt.X, Y: bt.Y, DurationMs: 25})
+				if bt.IntervalMs > 0 && k+1 < bt.Count {
+					d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(bt.IntervalMs)*time.Millisecond)
+				}
+			}
+			stepData = map[string]any{"taps": bt.Count}
+		case "dismiss_keyboard":
+			stepErr = d.Driver.KeyCombo(ctx, protocol.KeyParams{Key: "ESCAPE", Action: "press"})
+			stepData = map[string]any{"dispatched": stepErr == nil}
+		case "select_all_replace":
+			stepData, stepErr = d.execute(ctx, sender, id, "type", rawStep, nil)
+		case "type_batch":
+			var tb struct {
+				Items []string `json:"items"`
+			}
+			if err := json.Unmarshal(rawStep, &tb); err != nil {
+				stepErr = err
+				break
+			}
+			for _, item := range tb.Items {
+				if d.Gate.IsPaused() {
+					stepErr = safety.ErrPausedByUser
+					break
+				}
+				rawT, _ := json.Marshal(map[string]any{"text": item})
+				_, stepErr = d.execute(ctx, sender, id, "type", rawT, nil)
+				if stepErr != nil {
+					break
+				}
+			}
+			stepData = map[string]any{"count": len(tb.Items)}
+		case "assert_text", "assert_not_text":
+			var at struct {
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(rawStep, &at)
+			elems, _, derr := d.Driver.DumpUITree(ctx, false)
+			if derr != nil {
+				stepErr = derr
+				break
+			}
+			needle := strings.ToLower(at.Text)
+			found := false
+			for _, el := range elems {
+				if strings.Contains(strings.ToLower(el.Text), needle) || strings.Contains(strings.ToLower(el.ContentDesc), needle) {
+					found = true
+					break
+				}
+			}
+			if hdr.Type == "assert_text" && !found {
+				stepErr = fmt.Errorf("%w: assert_text %q not found", protocol.CauseTargetNotFound, at.Text)
+			} else if hdr.Type == "assert_not_text" && found {
+				stepErr = fmt.Errorf("%w: assert_not_text %q still present", protocol.CauseInvalidPayload, at.Text)
+			} else {
+				stepData = map[string]any{"ok": true}
+			}
+		case "assert_changed":
+			st := d.state()
+			st.mu.Lock()
+			prevSnap := st.lastObserve
+			st.mu.Unlock()
+			elems, aw, derr := d.Driver.DumpUITree(ctx, false)
+			if derr != nil {
+				stepErr = derr
+				break
+			}
+			curr := buildCompactSnapshot(elems, aw, true, false, 200)
+			if prevSnap != nil && curr.Hash == prevSnap.Hash {
+				stepErr = fmt.Errorf("%w: assert_changed failed (hash unchanged)", protocol.CauseInvalidPayload)
+			} else {
+				stepData = map[string]any{"changed": true, "hash": curr.Hash}
+			}
 		default:
 			stepData, stepErr = d.execute(ctx, sender, id, hdr.Type, rawStep, nil)
 		}
@@ -894,4 +1145,166 @@ func (d *Dispatcher) executeWorkflow(ctx context.Context, sender BinarySender, i
 		d.state().setAction(p.ActionID, "executed", out, nil)
 	}
 	return out, nil
+}
+
+func (d *Dispatcher) executeDraw(ctx context.Context, rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseDraw(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	dispatched := 0
+	for i := 0; i < len(p.Strokes); i += p.BatchSize {
+		if d.Gate.IsPaused() {
+			return nil, safety.ErrPausedByUser
+		}
+		end := i + p.BatchSize
+		if end > len(p.Strokes) {
+			end = len(p.Strokes)
+		}
+		for _, s := range p.Strokes[i:end] {
+			if d.Gate.IsPaused() {
+				return nil, safety.ErrPausedByUser
+			}
+			if len(s.Points) == 0 {
+				continue
+			}
+			dur := s.DurationMs
+			if dur <= 0 {
+				dur = 45
+			}
+			if len(s.Points) == 1 {
+				pt := s.Points[0]
+				if len(pt) == 2 {
+					_ = d.Driver.Tap(ctx, protocol.TapParams{X: pt[0], Y: pt[1], DurationMs: dur})
+					dispatched++
+				}
+				continue
+			}
+			gPts := make([][2]float64, 0, len(s.Points))
+			for _, pt := range s.Points {
+				if len(pt) == 2 {
+					gPts = append(gPts, [2]float64{float64(pt[0]), float64(pt[1])})
+				}
+			}
+			if len(gPts) >= 2 {
+				stroke := protocol.GestureStroke{
+					Points:     gPts,
+					StartMs:    0,
+					DurationMs: dur,
+				}
+				if gErr := d.Driver.Gesture(ctx, protocol.GestureParams{Strokes: []protocol.GestureStroke{stroke}}); gErr != nil {
+					// Fallback to Swipe from start to end on drivers without full polyline gesture
+					_ = d.Driver.Swipe(ctx, protocol.SwipeParams{
+						X1: int(gPts[0][0]), Y1: int(gPts[0][1]),
+						X2: int(gPts[len(gPts)-1][0]), Y2: int(gPts[len(gPts)-1][1]),
+						DurationMs: dur,
+					})
+				}
+				dispatched++
+			}
+		}
+		if p.GapMs > 0 && end < len(p.Strokes) {
+			if !d.Gate.AwaitDelayUnlessPaused(ctx, time.Duration(p.GapMs)*time.Millisecond) {
+				return nil, safety.ErrPausedByUser
+			}
+		}
+	}
+	return map[string]any{
+		"dispatched": dispatched,
+		"elapsedMs":  time.Since(start).Milliseconds(),
+	}, nil
+}
+
+func (d *Dispatcher) executeRegionHash(ctx context.Context, rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseRegionHash(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	capRes, err := d.Driver.CaptureScreenshotPNG(ctx, "auto")
+	if err != nil {
+		return nil, err
+	}
+	src, err := png.Decode(bytes.NewReader(capRes.PngBytes))
+	if err != nil {
+		return nil, err
+	}
+	bounds := src.Bounds()
+	sub := image.Rect(bounds.Min.X+p.X, bounds.Min.Y+p.Y, bounds.Min.X+p.X+p.W, bounds.Min.Y+p.Y+p.H).Intersect(bounds)
+	if sub.Empty() {
+		return nil, fmt.Errorf("%w: region (%d,%d,%dx%d) outside screen bounds", protocol.CauseInvalidPayload, p.X, p.Y, p.W, p.H)
+	}
+	hasher := sha1.New()
+	var sumLuma uint64
+	var samples uint64
+	// Fast strided sampling over crop box for ultra-low CPU overhead
+	stepX := max(1, sub.Dx()/64)
+	stepY := max(1, sub.Dy()/64)
+	var px [4]byte
+	for y := sub.Min.Y; y < sub.Max.Y; y += stepY {
+		for x := sub.Min.X; x < sub.Max.X; x += stepX {
+			r, g, b, a := src.At(x, y).RGBA()
+			px[0] = byte(r >> 8)
+			px[1] = byte(g >> 8)
+			px[2] = byte(b >> 8)
+			px[3] = byte(a >> 8)
+			hasher.Write(px[:])
+			sumLuma += uint64(px[0])*299 + uint64(px[1])*587 + uint64(px[2])*114
+			samples++
+		}
+	}
+	hash := hex.EncodeToString(hasher.Sum(nil))[:16]
+	meanLuma := 0.0
+	if samples > 0 {
+		meanLuma = float64(sumLuma) / float64(samples*1000)
+	}
+	res := map[string]any{
+		"hash":     hash,
+		"width":    sub.Dx(),
+		"height":   sub.Dy(),
+		"samples":  samples,
+		"meanLuma": meanLuma,
+	}
+	if p.PrevHash != "" {
+		res["changed"] = hash != p.PrevHash
+	}
+	return res, nil
+}
+
+func (d *Dispatcher) executeFillForm(ctx context.Context, sender BinarySender, id string, rawParams json.RawMessage) (any, error) {
+	p, err := protocol.ParseFillForm(rawParams)
+	if err != nil {
+		return nil, err
+	}
+	filled := 0
+	for _, field := range p.Fields {
+		if d.Gate.IsPaused() {
+			return nil, safety.ErrPausedByUser
+		}
+		rawType, _ := json.Marshal(map[string]any{
+			"selector": field.Selector,
+			"text":     field.Text,
+			"clear":    field.Clear,
+		})
+		if _, terr := d.execute(ctx, sender, id, "type", rawType, nil); terr != nil {
+			return nil, terr
+		}
+		filled++
+	}
+	if p.Submit {
+		if p.SubmitSelector != nil {
+			pt, _, rerr := d.resolveSelectorPoint(ctx, p.SubmitSelector)
+			if rerr != nil {
+				return nil, rerr
+			}
+			if terr := d.Driver.Tap(ctx, protocol.TapParams{X: pt.X, Y: pt.Y, DurationMs: 50}); terr != nil {
+				return nil, terr
+			}
+		} else {
+			if kerr := d.Driver.KeyCombo(ctx, protocol.KeyParams{Key: "ENTER", Action: "press"}); kerr != nil {
+				return nil, kerr
+			}
+		}
+	}
+	return map[string]any{"filled": filled, "submitted": p.Submit}, nil
 }

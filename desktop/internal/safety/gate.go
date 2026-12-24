@@ -20,10 +20,12 @@ type CommandLogEntry struct {
 type ConfirmPromptFunc func(ctx context.Context, title string, description string) bool
 
 type Gate struct {
-	paused           atomic.Bool
-	confirmSensitive atomic.Bool
-	allowShell       atomic.Bool
-	includeAllNodes  atomic.Bool
+	paused            atomic.Bool
+	confirmSensitive  atomic.Bool
+	allowShell        atomic.Bool
+	includeAllNodes   atomic.Bool
+	takeoverAutoPause atomic.Bool
+	lastUserInputNs   atomic.Int64
 
 	pauseMu sync.Mutex
 	pauseCh chan struct{}
@@ -82,6 +84,28 @@ func (g *Gate) AllowShell() bool           { return g.allowShell.Load() }
 func (g *Gate) SetAllowShell(v bool)       { g.allowShell.Store(v) }
 func (g *Gate) IncludeAllNodes() bool      { return g.includeAllNodes.Load() }
 func (g *Gate) SetIncludeAllNodes(v bool)  { g.includeAllNodes.Store(v) }
+func (g *Gate) TakeoverAutoPause() bool    { return g.takeoverAutoPause.Load() }
+func (g *Gate) SetTakeoverAutoPause(v bool) { g.takeoverAutoPause.Store(v) }
+
+// NotifyUserInput records physical mouse/keyboard input.
+// When opt-in TakeoverAutoPause is enabled, physical input immediately pauses remote automation.
+func (g *Gate) NotifyUserInput() bool {
+	g.lastUserInputNs.Store(time.Now().UnixNano())
+	if g.takeoverAutoPause.Load() && !g.paused.Load() {
+		g.SetPaused(true)
+		g.RecordLog("auto-paused (physical user takeover)", false)
+		return true
+	}
+	return false
+}
+
+func (g *Gate) LastUserInputTime() time.Time {
+	ns := g.lastUserInputNs.Load()
+	if ns <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, ns)
+}
 
 func (g *Gate) PauseChan() <-chan struct{} {
 	g.pauseMu.Lock()

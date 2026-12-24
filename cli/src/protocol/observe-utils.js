@@ -111,7 +111,7 @@ export function computeObservationHash({ activePackage = null, activeWindow = nu
     const cx = el?.center?.x ?? '';
     const cy = el?.center?.y ?? '';
     parts.push(
-      `${el?.text || ''}|${el?.contentDesc || ''}|${el?.resourceId || ''}|${el?.className || ''}|${cx},${cy}|${el?.clickable ? 1 : 0}${el?.editable ? 1 : 0}${el?.checked ? 1 : 0}${el?.enabled === false ? 0 : 1}`,
+      `${el?.text || ''}|${el?.contentDesc || ''}|${el?.resourceId || ''}|${el?.className || ''}|${cx},${cy}|${el?.clickable ? 1 : 0}${el?.editable ? 1 : 0}${el?.checked ? 1 : 0}${el?.focused ? 1 : 0}${el?.selected ? 1 : 0}${el?.enabled === false ? 0 : 1}`,
     );
   }
   return crypto.createHash('sha1').update(parts.join('\n')).digest('hex').slice(0, 16);
@@ -490,4 +490,200 @@ export function matchSelectorOnElements(elements = [], selector = {}) {
 
   if (selector.contains) return containsMatches;
   return exactMatches.length > 0 ? exactMatches : containsMatches;
+}
+
+const CLASS_PREFIX_RE = /^(?:android\.widget\.|android\.view\.|android\.webkit\.|androidx\.[^.]+\.|com\.google\.android\.material\.[^.]+\.|java\.lang\.)/i;
+const SHORT_CLASS_MAP = Object.freeze({
+  Button: 'Btn',
+  ImageButton: 'ImgBtn',
+  ImageView: 'Img',
+  TextView: 'Txt',
+  EditText: 'Input',
+  CheckBox: 'Chk',
+  RadioButton: 'Radio',
+  Switch: 'Sw',
+  RecyclerView: 'List',
+  ScrollView: 'Scroll',
+  LinearLayout: 'Box',
+  FrameLayout: 'Frame',
+  RelativeLayout: 'Box',
+  ConstraintLayout: 'Box',
+  ViewGroup: 'Grp',
+});
+
+/**
+ * Strips verbose Android/UI toolkit class prefixes for ultra-dense token-saving snapshots.
+ */
+export function shortenClassName(rawClass = '') {
+  const cleaned = String(rawClass || '').replace(CLASS_PREFIX_RE, '').split('.').pop() || 'node';
+  return SHORT_CLASS_MAP[cleaned] || cleaned;
+}
+
+/**
+ * Ultra-dense single-line-per-element snapshot mode (cuts tokens ~60-80% vs JSON).
+ * Example: `e3 Btn "Save" #save_btn @540,1920 c`
+ */
+export function formatObservationDense(obs = {}) {
+  const head = [];
+  if (obs.screen?.width && obs.screen?.height) head.push(`${obs.screen.width}x${obs.screen.height}`);
+  if (obs.activePackage) head.push(obs.activePackage);
+  else if (obs.activeWindow) head.push(String(obs.activeWindow).slice(0, 40));
+  if (obs.hash) head.push(`#${obs.hash}`);
+  const lines = head.length > 0 ? [head.join(' ')] : [];
+
+  if (obs.unchanged === true) {
+    lines.push('=unchanged');
+    return lines.join('\n');
+  }
+
+  const fmt = (prefix, el) => {
+    const cls = shortenClassName(el.role || el.className);
+    const lbl = el.text || el.contentDesc || el.label || '';
+    const id = el.resourceId ? ` #${String(el.resourceId).split('/').pop()}` : '';
+    const pos = el.center ? ` @${el.center.x},${el.center.y}` : '';
+    let flags = '';
+    if (el.clickable) flags += 'c';
+    if (el.editable) flags += 'e';
+    if (el.scrollable) flags += 's';
+    if (el.checked) flags += 'x';
+    if (el.focused) flags += 'f';
+    if (el.enabled === false) flags += '!';
+    return `${prefix}${el.ref || '?'} ${cls}${lbl ? ` ${JSON.stringify(lbl)}` : ''}${id}${pos}${flags ? ` ${flags}` : ''}`;
+  };
+
+  if (obs.diff && obs.full === false) {
+    for (const el of obs.diff.added || []) lines.push(fmt('+', el));
+    for (const ch of obs.diff.changed || []) lines.push(fmt('~', ch.to || ch));
+    for (const el of obs.diff.removed || []) lines.push(fmt('-', el));
+    return lines.join('\n');
+  }
+
+  const list = Array.isArray(obs.elements) ? obs.elements : [];
+  if (list.length === 0) {
+    lines.push('(empty)');
+  } else {
+    for (const el of list) lines.push(fmt('', el));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Stale-ref auto-rebind: remembers {resourceId, text, contentDesc, className, center}
+ * alongside `ref` and safely re-resolves if layout shifted slightly.
+ */
+export function resolveRefWithRebind(prevSnapshot, currElements = [], refId) {
+  const prevEl = prevSnapshot?.refMap?.[refId];
+  const exactRef = currElements.find((e) => e?.ref === refId);
+  if (!prevEl) return exactRef || null;
+
+  // If current element at same ref still matches identity closely, return immediately.
+  if (
+    exactRef
+    && (exactRef.resourceId || '') === (prevEl.resourceId || '')
+    && (exactRef.text || '') === (prevEl.text || '')
+    && (exactRef.contentDesc || '') === (prevEl.contentDesc || '')
+  ) {
+    return exactRef;
+  }
+
+  // Otherwise rebind using semantic identity (resourceId + text/desc)
+  const candidates = matchSelectorOnElements(currElements, {
+    ...(prevEl.resourceId ? { resourceId: prevEl.resourceId } : {}),
+    ...(prevEl.text ? { text: prevEl.text } : {}),
+    ...(!prevEl.text && prevEl.contentDesc ? { contentDesc: prevEl.contentDesc } : {}),
+    ...(!prevEl.resourceId && !prevEl.text && !prevEl.contentDesc && prevEl.className ? { className: prevEl.className } : {}),
+  });
+  if (candidates.length === 1) {
+    return { ...candidates[0], reboundFrom: refId };
+  }
+  if (candidates.length > 1 && prevEl.center) {
+    // Choose nearest candidate to old center when unambiguous by proximity
+    const ranked = candidates
+      .map((el) => ({
+        el,
+        dist: el.center ? Math.hypot(el.center.x - prevEl.center.x, el.center.y - prevEl.center.y) : Infinity,
+      }))
+      .sort((a, b) => a.dist - b.dist);
+    if (ranked[0].dist < 220 && ranked[0].dist * 1.6 < ranked[1].dist) {
+      return { ...ranked[0].el, reboundFrom: refId };
+    }
+  }
+  return null;
+}
+
+/**
+ * Queries elements by semantic selector (used by omni_query: find/exists/count/extract_text).
+ */
+export function queryElements(elements = [], selector = {}) {
+  if (!selector || Object.keys(selector).length === 0) return Array.isArray(elements) ? elements : [];
+  return matchSelectorOnElements(elements, selector);
+}
+
+/**
+ * Extracts tabular rows by grouping elements with similar vertical Y center coordinates.
+ */
+export function extractTableRows(elements = [], rowTolerancePx = 18) {
+  const labelled = (Array.isArray(elements) ? elements : [])
+    .filter((el) => (el?.text || el?.contentDesc) && el?.center)
+    .sort((a, b) => a.center.y - b.center.y || a.center.x - b.center.x);
+
+  const rows = [];
+  for (const el of labelled) {
+    const label = String(el.text || el.contentDesc).trim();
+    if (!label) continue;
+    const prevRow = rows[rows.length - 1];
+    if (prevRow && Math.abs(prevRow.y - el.center.y) <= rowTolerancePx) {
+      prevRow.cells.push({ x: el.center.x, text: label, ref: el.ref });
+    } else {
+      rows.push({ y: el.center.y, cells: [{ x: el.center.x, text: label, ref: el.ref }] });
+    }
+  }
+  return rows.map((r) => r.cells.sort((a, b) => a.x - b.x).map((c) => c.text));
+}
+
+/**
+ * Tracks default smart-diff state per device: first call or context switch returns full snapshot;
+ * subsequent calls in the same package/window automatically return compact diffs.
+ */
+export class SmartDiffTracker {
+  constructor() {
+    this.lastByDevice = new Map();
+  }
+
+  apply(deviceId, snapshot, { enabled = true } = {}) {
+    if (!deviceId || !snapshot) return snapshot;
+    const prev = this.lastByDevice.get(deviceId) || null;
+    this.lastByDevice.set(deviceId, snapshot);
+    if (!enabled || !prev) {
+      return { ...snapshot, full: true };
+    }
+    const diff = diffObservations(prev, snapshot);
+    if (diff.full) {
+      return { ...snapshot, full: true, reason: diff.reason };
+    }
+    return {
+      timestamp: snapshot.timestamp,
+      screen: snapshot.screen,
+      activePackage: snapshot.activePackage,
+      activeWindow: snapshot.activeWindow,
+      screenOn: snapshot.screenOn,
+      keyguardLocked: snapshot.keyguardLocked,
+      keepAwake: snapshot.keepAwake,
+      hash: snapshot.hash,
+      full: false,
+      unchanged: diff.unchanged,
+      diff: {
+        added: diff.added,
+        removed: diff.removed,
+        changed: diff.changed,
+      },
+      elements: snapshot.elements,
+      refMap: snapshot.refMap,
+    };
+  }
+
+  reset(deviceId) {
+    if (deviceId) this.lastByDevice.delete(deviceId);
+    else this.lastByDevice.clear();
+  }
 }

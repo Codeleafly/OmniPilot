@@ -191,6 +191,18 @@ func (d *Dispatcher) execute(ctx context.Context, sender BinarySender, id, comma
 	case "screen_keep_awake":
 		return d.handleKeepAwake(rawParams)
 
+	case "draw":
+		return d.executeDraw(ctx, rawParams)
+
+	case "region_hash":
+		return d.executeRegionHash(ctx, rawParams)
+
+	case "fill_form":
+		return d.executeFillForm(ctx, sender, id, rawParams)
+
+	case "highlight":
+		return nil, fmt.Errorf("%w: desktop highlight overlay is unavailable on headless agent build", protocol.CauseUnsupported)
+
 	case "ui_tree":
 		p, err := protocol.ParseUiTree(rawParams)
 		if err != nil {
