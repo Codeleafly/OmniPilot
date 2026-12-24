@@ -63,6 +63,10 @@ object Capabilities {
         "workflow",
         "action_status",
         "screen_keep_awake",
+        "draw",
+        "region_hash",
+        "fill_form",
+        "highlight",
     )
 
     fun android(imeActive: Boolean = false): List<String> {

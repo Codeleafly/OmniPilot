@@ -128,4 +128,16 @@ func TestAgent2DrawRegionHighlightDiffAndTakeoverGate(t *testing.T) {
 	if !sender.ok {
 		t.Fatalf("fill_form failed: %+v", sender.errDto)
 	}
+
+	// Agent 4 parity checks: dense observe format, submitSelector validation, draw batch/gap clamp
+	if _, err := protocol.ParseObserve(json.RawMessage(`{"format":"dense"}`)); err != nil {
+		t.Fatalf("ParseObserve rejected dense format: %v", err)
+	}
+	if _, err := protocol.ParseFillForm(json.RawMessage(`{"fields":[{"selector":{"text":"A"},"text":"B"}],"submit":true,"submitSelector":{}}`)); err == nil {
+		t.Fatalf("expected ParseFillForm to reject empty submitSelector")
+	}
+	dp, err := protocol.ParseDraw(json.RawMessage(`{"strokes":[{"points":[[1,1]]}],"batchSize":99,"gapMs":9999}`))
+	if err != nil || dp.BatchSize != 10 || dp.GapMs != 500 {
+		t.Fatalf("expected ParseDraw to clamp batchSize=10 gapMs=500, got %+v err=%v", dp, err)
+	}
 }

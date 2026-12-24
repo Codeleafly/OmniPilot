@@ -1,6 +1,6 @@
 # OmniPilot CLI Reference (`omnipilot` / `omnic` & `omnipilot-mcp`)
 
-OmniPilot exposes **39 CLI commands** (5 daemon/IPC commands and 34 device action commands/shorthands backed by **34** wire `DEVICE_COMMANDS`), **17** protocol `ERROR_CODES`, and the zero-dependency stdio MCP server **`omnipilot-mcp`** (**18** annotated tools, protocol `2025-11-25`).
+OmniPilot exposes **46 CLI commands** (5 daemon/IPC commands and 41 device/automation commands & shorthands backed by **38** wire `DEVICE_COMMANDS`), **67** OmniScript instructions, **20** batched `draw` primitives, **17** protocol `ERROR_CODES`, and the zero-dependency stdio MCP server **`omnipilot-mcp`** (**24** annotated tools, protocol `2025-11-25`).
 
 ---
 
@@ -62,18 +62,60 @@ omnic stop [--timeout <ms>] [--json]
 ### `omnic observe`
 Fast compact UI tree perception with deterministic refs (`e1..eN`), optional structural diffs, optional thumbnails, and live NDJSON delta watching.
 ```bash
-omnic observe [--compact | --full-tree] [--diff] [--interactive-only] [--screenshot none|thumb|full] [--max-elements <1..500>] [--format json|text] [--watch] [--interval-ms <100..5000>] [--max-events <1..1000>] [--out-dir ./screenshots_omniC] [--target <dev>] [--timeout <ms>] [--json]
+omnic observe [--compact | --full-tree] [--diff] [--interactive-only] [--screenshot none|thumb|full] [--max-elements <1..500>] [--format json|text|dense] [--watch] [--interval-ms <100..5000>] [--max-events <1..1000>] [--out-dir ./screenshots_omniC] [--target <dev>] [--timeout <ms>] [--json]
 ```
-- `--format text` reduces token usage by 5x–10x compared to full JSON bounds trees.
+- `--format text` reduces token usage by 5x–10x compared to full JSON bounds trees; `--format dense` strips verbose class prefixes to save ~60–80% further tokens.
 - `--diff` returns only `added`/`changed`/`removed` elements vs the last cached observation.
 - `--watch` streams NDJSON deltas whenever the screen hash changes (default `--interval-ms 250`, `--max-events 20`).
+
+### `omnic script`
+Run, lint, profile, and manage flat zero-AST **OmniScript** (`.omni`) micro-DSL automation scripts (**67** instructions, zero `eval`, stored in `~/.omnipilot/scripts/<name>.omni`).
+```bash
+omnic script (--file <path> | --code <text> | --run <name> | --save <name> | --list | --show <name> | --delete <name> | --export <name> --out <file> | --import <name> --in <file>) [--var <key=value>]... [--dry-run | --lint] [--profile] [--target <dev>] [--timeout <ms>] [--json]
+```
+
+### `omnic draw`
+Execute high-speed native batched drawing/painting strokes with zero LLM round-trip per stroke (**20** geometry primitives: `line`, `polyline`, `rect`, `fill_rect`, `triangle`, `polygon`, `fill_poly`, `circle`, `fill_circle`, `ellipse`, `arc`, `bezier`, `cross`, `star`, `dot`, `scatter_dots`, `grid`, `spiral`, `svg_path`, `stroke_batch`).
+```bash
+omnic draw (--ops '<json>' | --ops-file <path>) [--width <px>] [--height <px>] [--batch-size <1..10>] [--gap-ms <0..500>] [--dry-run] [--target <dev>] [--timeout <ms>] [--json]
+```
+
+### `omnic form`
+Sequentially focus, verify, clear/type multiple semantic `(selector, text)` fields in one call with optional submit.
+```bash
+omnic form --fields '<json>' [--submit] [--submit-selector '<json>'] [--target <dev>] [--json]
+```
+
+### `omnic region`
+Compute a fast cropped pixel/DOM region hash (or watch until change) without sending full PNGs.
+```bash
+omnic region --x <px> --y <px> --w <px> --h <px> [--prev-hash <hex>] [--watch] [--timeout-ms <ms>] [--target <dev>] [--json]
+```
+
+### `omnic highlight`
+Flash a click-through visual target highlight ring on screen (screenshot-excluded on Android overlay; returns `ERR_UNSUPPORTED` on headless Desktop).
+```bash
+omnic highlight --x <px> --y <px> [--radius <px>] [--duration-ms <ms>] [--color <hex>] [--target <dev>] [--json]
+```
+
+### `omnic query`
+Instant System 1 local UI query & extractor over compact observe snapshot.
+```bash
+omnic query <find|exists|count|extract-text|dump-table> [--text <s>] [--content-desc <s>] [--resource-id <s>] [--class-name <s>] [--contains] [--target <dev>] [--json]
+```
+
+### `omnic history`
+Inspect recent daemon actions or export them as a reusable OmniScript (`.omni`) script.
+```bash
+omnic history [--limit <n>] [--to-script] [--save-script <name>] [--clear] [--json]
+```
 
 ### `omnic workflow`
 Execute a multi-step sequence in one call (agent-side primary, CLI sequential fallback for older agents), or manage parameterized macros stored in `~/.omnipilot/macros/<name>.json`.
 ```bash
 omnic workflow (--steps-file <path> | --steps '<json>' | --run <name> | --list-macros | --delete-macro <name>) [--save <name>] [--description <text>] [--var <key=value>]... [--stop-on-error | --continue-on-error] [--keep-screen-on-minutes <0..120>] [--no-final-observe] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--timeout <ms>] [--json]
 ```
-- Supported step types (max `50` steps): `launch`, `observe`, `tap_selector`, `type_selector`, `tap`, `type`, `key`, `hotkey`, `swipe`, `scroll`, `wait_for`, `wait_ms`, `screenshot`, `open_url`, `clipboard`, `capture_series`.
+- Supported step types (max `50` steps): `launch`, `observe`, `tap_selector`, `type_selector`, `tap`, `type`, `key`, `hotkey`, `swipe`, `scroll`, `wait_for`, `wait_ms`, `screenshot`, `open_url`, `clipboard`, `capture_series`, `fill_form`, `select_all_replace`, `type_batch`, `burst_tap`, `scroll_to`, `dismiss_if`, `dismiss_keyboard`, `wait_stable`, `draw`, `region_hash`, `highlight`, `if_visible`, `if_not_visible`, `repeat_until`, `retry`, `assert_text`, `assert_not_text`, `assert_pkg`, `assert_changed`, `back_until_pkg`.
 - Text summary output includes failed step details (`type`, error `code`/`message`, candidate count on `ERR_AMBIGUOUS_TARGET`) and formatted `finalObserve` text when present.
 - `--save <name>` saves steps without executing; `--var key=value` substitutes `{{key}}` placeholders. Macro names match `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$` (blocks path traversal).
 
@@ -293,7 +335,7 @@ Zero-dependency JSON-RPC 2.0 stdio server reusing the local `omnipilot serve` da
 omnipilot-mcp [--target <dev>] [--out-dir ./screenshots_omniC] [-v|--version] [-h|--help]
 ```
 - Environment overrides: `OMNIPILOT_HOME`, `OMNIPILOT_TARGET`, `OMNIPILOT_OUT_DIR`.
-- Exposes **18** annotated tools: `omni_status`, `omni_devices`, `omni_observe`, `omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`, `omni_workflow`, `omni_wait_for`, `omni_screenshot`, `omni_action_status`, `omni_screen_keep_awake`, `omni_clipboard`, `omni_device_info`.
+- Exposes **24** annotated tools: `omni_status`, `omni_devices`, `omni_observe`, `omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`, `omni_workflow`, `omni_wait_for`, `omni_screenshot`, `omni_action_status`, `omni_screen_keep_awake`, `omni_clipboard`, `omni_device_info`, `omni_script`, `omni_draw`, `omni_form`, `omni_region`, `omni_highlight`, `omni_query`.
 - See [`.agents/skills/omnipilot/references/mcp-playbook.md`](../.agents/skills/omnipilot/references/mcp-playbook.md) for client config JSON and tool schemas.
 
 ---

@@ -62,6 +62,10 @@ const CAPABILITIES = [
   'workflow',
   'action_status',
   'screen_keep_awake',
+  'draw',
+  'region_hash',
+  'fill_form',
+  'highlight',
 ];
 
 const ACTION_CACHE_MAX = 128;

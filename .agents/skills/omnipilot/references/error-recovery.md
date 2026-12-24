@@ -14,14 +14,18 @@ Always parse `error.code` from CLI `--json` output (`{ "ok": false, "error": { "
 | **`ERR_STORAGE_PERMISSION`** | Android storage grant missing (`github` All Files or `play` SAF) or Desktop path escapes `--root-dir`. | Ask the user to grant storage on Android, or keep paths cleanly inside Desktop `--root-dir` without `..` or escaping symlinks. |
 | **`ERR_DEVICE_OFFLINE`** | No companion device is currently authenticated to `serve`. | Check `omni_status` / `omnic status --json`; ask the user to tap **Connect** (issue `omnic pair --json` if a fresh pairing code is needed). |
 | **`ERR_DAEMON_NOT_RUNNING`** | Local `omnipilot serve` daemon is not running. | Start `omnic serve --daemon --idle-timeout 3600 --json` and share the pairing URL if no device is paired yet. |
-| **`ERR_UNSUPPORTED`** | Command/flag unsupported on target platform (`windows`/`browser`/`shell` on Android, `files`/`audio`/`shell` on Browser, `chrome://` pages in Extension, CSP-blocked `eval`). | Check `omni_device_info` / `omnic device-info --json` capabilities and switch to a supported command or target. |
-| **`ERR_INVALID_PAYLOAD`** | Bad flags/args, invalid selector, out-of-range coords, bad macro name (path traversal), or non-HTTP(S) URL. | Fix argument syntax/bounds (`x,y` in `0..100000`; macro names `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`) and retry. |
+| **`ERR_UNSUPPORTED`** | Command/flag unsupported on target platform (`windows`/`browser`/`shell` on Android, `files`/`audio`/`shell` on Browser, `highlight` on headless Desktop, `chrome://` pages in Extension, CSP-blocked `eval`). | Check `omni_device_info` / `omnic device-info --json` capabilities and switch to a supported command or target. |
+| **`ERR_INVALID_PAYLOAD`** | Bad flags/args, invalid selector, malformed OmniScript/draw op, out-of-range coords, bad macro name (path traversal), or non-HTTP(S) URL. | Fix argument syntax/bounds (`omnic script --lint` / `omnic draw --dry-run`; `x,y` in `0..100000`; macro names `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`) and retry. |
 | **`ERR_AUDIO_BLOCKED_BY_APP`** | App opts out of `AudioPlaybackCapture` / DRM or desktop loopback device is missing. | Inform the user; `--source mic` or a virtual loopback device (e.g. BlackHole/Soundflower on macOS) may be needed. |
 
 ## MCP Protocol Errors (JSON-RPC)
 - `-32700` Parse error: ensure each stdin line is valid single-line UTF-8 JSON.
 - `-32601` Method not found: server supports `initialize`, `notifications/initialized`, `notifications/cancelled`, `ping`, `tools/list`, `tools/call`.
 - `-32602` Invalid params: check `tools/list` for exact tool name.
+
+## Anti-Stale-Ref & Replay Safety
+- **Prefer semantic selectors** over cached `ref`s (`e1..eN`) after screen transitions or `BACK` presses; if `ERR_TARGET_NOT_FOUND` fires on a stale ref, call `omni_observe` (`format:"dense"`) once to rebind.
+- Use `checkpoint` / `diff_since` / `assert_changed` (or `expectHash`) in OmniScript / `omni_region` so loops halt immediately if the screen stops changing.
 
 ## CAPTCHA / Anti-Bot Checkpoints (Mandatory Stop)
 

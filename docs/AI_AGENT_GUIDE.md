@@ -10,9 +10,10 @@ OmniPilot ships a portable **`agentskills.io`-compliant skill** at [`.agents/ski
 
 ```text
 .agents/skills/omnipilot/
-├── SKILL.md                      # Lightweight YAML frontmatter + MCP/CLI fast loop
+├── SKILL.md                      # Lightweight YAML frontmatter + MCP/CLI/OmniScript fast loop
 └── references/
-    ├── mcp-playbook.md           # omnipilot-mcp setup & all 18 annotated tools
+    ├── mcp-playbook.md           # omnipilot-mcp setup & all 24 annotated tools
+    ├── omniscript-and-draw.md    # Flat OmniScript DSL (67 ops), batched draw (20 primitives) & recipes
     ├── mobile-control.md         # Android Native OS & IME playbook
     ├── cli-playbook.md           # Copy-pasteable recipes for all 5 platforms
     └── error-recovery.md         # Exact ERR_* recovery decision tree & CAPTCHA rules
@@ -35,10 +36,10 @@ If you want an AI agent working in *another* project repo to use OmniPilot seaml
 
 ```markdown
 ## Remote Device & Browser Automation (OmniPilot)
-- Prefer `omnipilot-mcp` (18 stdio MCP tools) when your client supports MCP, or `omnic <cmd> --json` in shell loops.
+- Prefer `omnipilot-mcp` (24 stdio MCP tools) when your client supports MCP, or `omnic <cmd> --json` in shell loops.
 - Run `omni_devices` / `omnic devices --json` first; pass `target` / `--target <deviceId|platform|name>` whenever >1 target is connected.
-- Default to `omni_observe` / `omnic observe --compact --format text` (and `--diff` / `observeDiff: true`) + semantic selectors (`--text`, `--content-desc`, `--resource-id`, `--ref`); use `screenshot --max-width 540 --format jpeg` only for visual/canvas/proof needs.
-- Batch multi-step sequences with `omni_workflow` / `omnic workflow`, and wait with `wait-for` instead of polling screenshots.
+- Default to `omni_observe` / `omnic observe --compact --format dense` (or `text` + `--diff` / `observeDiff: true`) + semantic selectors; use `omni_script` (67 ops), `omni_draw` (20 primitives), `omni_form`, and `omni_region` to collapse multi-turn tasks into 1–2 calls; use `screenshot --max-width 540 --format jpeg` only for visual/canvas/proof needs.
+- Batch multi-step sequences with `omni_script` or `omni_workflow`, and wait with `wait-for` / `omni_region` instead of polling screenshots.
 - Never attempt to solve or bypass CAPTCHAs/anti-bot gates; stop and ask the user to complete them on-device.
 ```
 
@@ -46,7 +47,7 @@ If you want an AI agent working in *another* project repo to use OmniPilot seaml
 
 ## 2. How the AI Agent Perception-Action Loop Works
 
-### Option A — Zero-Dependency MCP Server (`omnipilot-mcp`, 18 Tools)
+### Option A — Zero-Dependency MCP Server (`omnipilot-mcp`, 24 Tools)
 
 For MCP-capable clients (Claude Code, Antigravity, Cursor, Codex), configure `omnipilot-mcp` (stdio JSON-RPC 2.0, protocol `2025-11-25`) reusing the local `omnic serve` daemon:
 
@@ -61,7 +62,7 @@ For MCP-capable clients (Claude Code, Antigravity, Cursor, Codex), configure `om
 }
 ```
 
-Mutating tools (`omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`) default to `returnObserve: true`, smart-settling the UI hash and returning the updated compact text tree in a single round-trip. See [`.agents/skills/omnipilot/references/mcp-playbook.md`](../.agents/skills/omnipilot/references/mcp-playbook.md) for the complete 18-tool inventory, macro save/replay, and cancellation semantics.
+Mutating tools (`omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`) default to `returnObserve: true`, smart-settling the UI hash and returning the updated compact text tree in a single round-trip. See [`.agents/skills/omnipilot/references/mcp-playbook.md`](../.agents/skills/omnipilot/references/mcp-playbook.md) for the complete 24-tool inventory, macro save/replay, and cancellation semantics, and [`.agents/skills/omnipilot/references/omniscript-and-draw.md`](../.agents/skills/omnipilot/references/omniscript-and-draw.md) for 1-call OmniScript & batched `draw` recipes.
 
 ### Option B — Fast CLI Loop (`omnic`)
 

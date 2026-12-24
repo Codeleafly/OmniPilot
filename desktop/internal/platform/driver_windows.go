@@ -304,8 +304,9 @@ func (d *WindowsDriver) Capabilities() []string {
 	return []string{
 		"screenshot", "ui_tree", "tap", "click", "move", "scroll", "swipe",
 		"pinch", "multi_tap", "two_finger_swipe", "rotate", "joystick", "gesture",
-		"combo", "type", "key", "hotkey", "launch", "open_url", "windows",
-		"clipboard", "files", "audio", "shell",
+		"combo", "draw", "region_hash", "fill_form", "type", "key", "hotkey",
+		"launch", "open_url", "windows", "clipboard", "files", "audio", "shell",
+		"observe", "wait_for", "workflow", "action_status", "screen_keep_awake",
 	}
 }
 

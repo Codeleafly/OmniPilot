@@ -39,17 +39,24 @@ OmniPilot separates **Eyes & Hands** from agent reasoning across 5 platforms (`a
 
 ## 3. Fast Perceive -> Act -> Verify Decision Table
 
-Default to **zero-PNG compact text observation** and **single-call act+observe** to finish tasks 5x–10x faster:
+Default to **zero-PNG dense/text observation**, **1-call `omni_script` / `omni_draw` / `omni_form`**, and **single-call act+observe** to finish complex tasks 1–2×+ faster (and painting in seconds instead of hours):
 
 | Goal | Fast MCP Tool | Fast CLI Command |
 |---|---|---|
-| Read UI with short refs (`[e1]..[eN]`) | `omni_observe` (`format:"text"`) | `omnic observe --compact --format text` |
+| Ultra-compact UI with refs (`[e1]..[eN]`) | `omni_observe` (`format:"dense"` or `"text"`) | `omnic observe --compact --format dense` |
 | Read only what changed | `omni_observe` (`diff:true`) | `omnic observe --compact --diff --format text` |
+| Instant UI query / table extraction | `omni_query` (`op:"find"|"exists"|"count"|"extract_text"|"dump_table"`) | `omnic query count --text "Item" --contains` |
 | Tap/click/type/scroll/swipe/key + updated screen | `omni_tap` / `omni_type` (`returnObserve:true`, default) | `omnic tap --text "Send" --speed fast --observe-diff` |
-| Multi-step flow in 1 round-trip | `omni_workflow` (`steps:[...]`) | `omnic workflow --steps-file ./steps.json --speed fast --json` |
+| Focus-verified multi-field form fill | `omni_form` (`fields:[...], submit:true`) | `omnic form --fields '[...]' --submit` |
+| Complex flow with loops/if/try/assert/draw (67 ops) | `omni_script` (`source:"..."`, `vars:{...}`) | `omnic script --file ./task.omni --profile` |
+| Paint/draw shapes in 1 batched call (20 primitives) | `omni_draw` (`ops:[...]`, `batchSize:8`) | `omnic draw --ops-file ./scene.json` |
+| Multi-step workflow v2 in 1 round-trip | `omni_workflow` (`steps:[...]`) | `omnic workflow --steps-file ./steps.json --speed fast --json` |
 | Save / replay parameterized macro | `omni_workflow` (`saveAs` / `macro` + `vars`) | `omnic workflow --save login --steps-file ./s.json` / `--run login --var user=alice` |
 | Wait for UI text/desc/package/id | `omni_wait_for` (`textContains:"Done"`) | `omnic wait-for --text-contains "Done" --timeout-ms 30000` |
+| Watch canvas/game region hash (no full PNG) | `omni_region` (`x,y,w,h, watch:true`) | `omnic region --x 0 --y 200 --w 400 --h 200 --watch` |
+| Visual target debug ring (Android & Browser) | `omni_highlight` (`x,y,radius,durationMs`) | `omnic highlight --x 540 --y 960` |
 | Stream live UI deltas | — | `omnic observe --watch --interval-ms 250 --format text` |
+| Record recent actions as reusable `.omni` script | — | `omnic history --save-script replay_flow` |
 | Visual / Canvas / WebGL / Game / Final proof | `omni_screenshot` (`maxWidth:540, format:"jpeg"`) | `omnic screenshot --max-width 540 --format jpeg --json` |
 | Check reversible keep-awake lease (`mode`) | `omni_screen_keep_awake` (`action:"status"`) | `omnic screen-keep-awake status --json` |
 | Recover after timeout with `actionId` | `omni_action_status` (`actionId:"..."`) | `omnic action-status --action-id <id> --json` |
@@ -76,7 +83,8 @@ Default to **zero-PNG compact text observation** and **single-call act+observe**
 
 ## 6. Progressive References (Load Only When Needed)
 
-- [MCP Playbook](references/mcp-playbook.md) — `omnipilot-mcp` setup, all 18 tools, `returnObserve`/`observeDiff`, macro & cancellation patterns.
-- [CLI Playbook](references/cli-playbook.md) — Full `omnic` recipes: observe/diff/watch, macros, gaming multi-touch, windows/browser/files/shell.
+- [OmniScript & Draw Playbook](references/omniscript-and-draw.md) — **1-call** `.omni` recipes (Google Keep, Slides/Docs), batched canvas painting (Space & Rocket), gaming/region-hash loops, and anti-stale-ref rules.
+- [MCP Playbook](references/mcp-playbook.md) — `omnipilot-mcp` setup, all **24** tools, `returnObserve`/`observeDiff`, macro & cancellation patterns.
+- [CLI Playbook](references/cli-playbook.md) — Full `omnic` recipes (**46** commands): observe/dense/diff/watch, script/draw/form/region/query/history, macros, gaming multi-touch, windows/browser/files/shell.
 - [Android Mobile Control](references/mobile-control.md) — Accessibility vs IME matrix, Android 11+ vs `< API 30` capture, `github` vs `play` storage flavors.
 - [Error Recovery](references/error-recovery.md) — Complete `error.code` matrix, candidate disambiguation, `action-status` timeout protocol, CAPTCHA checklist.

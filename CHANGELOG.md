@@ -2,33 +2,42 @@
 
 All notable changes to OmniPilot are documented in this file.
 
-## [1.0.2] - 2026-12-20
+## [1.0.2] - 2026-12-24
 
 ### Added
-- **Zero-dependency MCP stdio server (`omnipilot-mcp`)**: JSON-RPC 2.0 server (`2025-11-25`, compatible with `2025-06-18`, `2025-03-26`, `2024-11-05`) reusing the running `omnipilot serve` daemon with **18** annotated tools (`omni_status`, `omni_devices`, `omni_observe`, `omni_tap`, `omni_click`, `omni_type`, `omni_key`, `omni_scroll`, `omni_swipe`, `omni_launch`, `omni_open_url`, `omni_workflow`, `omni_wait_for`, `omni_screenshot`, `omni_action_status`, `omni_screen_keep_awake`, `omni_clipboard`, `omni_device_info`).
-- **Fast observe-first loop (`observe`, `wait-for`, `workflow`, `action-status`, `screen-keep-awake`)**: Compact UI trees with deterministic refs (`e1..eN`), token-saving `--format text`, structural `--diff`, live NDJSON `--watch` delta stream, and zero-PNG condition waiting (Android `uiEventSeq`, Browser `MutationObserver`, Desktop polling).
-- **Semantic selectors & idempotency**: Target UI elements by `--text`, `--content-desc`, `--resource-id`, `--class-name`, `--ref`, and `--nth` (`selector.*` on wire/MCP) with `ERR_AMBIGUOUS_TARGET` candidate reporting; track actions with `--action-id` and inspect uncertain timeouts via `action-status`.
-- **Parameterized macros**: Save, list, run, and delete reusable workflows in `~/.omnipilot/macros/<name>.json` with `{{var}}` substitution and strict name sanitization.
+- **Flat Zero-AST OmniScript Micro-DSL (`cli/src/engine/omniscript.js`, `expr.js`)**: Zero-eval scripting language with **67** instructions (`launch`, `open_url`, `tap`, `click`, `type`, `fill_form`, `select_all_replace`, `type_batch`, `burst_tap`, `aim_drag`, `scroll_to`, `swipe_to_text`, `pinch_zoom`, `hold_until`, `dismiss_if`, `dismiss_keyboard`, `back_until_pkg`, `find`, `exists`, `count`, `extract_text`, `get_attr`, `dump_table`, `checkpoint`, `diff_since`, `assert*`, `if_visible`/`if_not_visible`/`else`, `repeat`, `while_visible`, `until_visible`, `try`/`catch`/`break`/`end`, `draw`/`paint`, `region_hash`, `watch_region`, `highlight`, `let`/`var`/`log`). Managed via `omnic script` (`--file`, `--code`, `--run`, `--save`, `--list`, `--show`, `--delete`, `--export`, `--import`, `--dry-run`/`--lint`, `--profile`, `--var`) and `omni_script` MCP tool.
+- **High-Speed Batched Drawing / Painting Engine (`cli/src/engine/draw.js`)**: Zero-LLM-round-trip native stroke batching with **20** geometry primitives (`line`, `polyline`, `rect`, `fill_rect`, `triangle`, `polygon`, `fill_poly`, `circle`, `fill_circle`, `ellipse`, `arc`, `bezier`, `cross`, `star`, `dot`, `scatter_dots`, `grid`, `spiral`, `svg_path`, `stroke_batch`), SVG path-lite parser, seeded PRNG, and cost estimator. Exposed via `omnic draw`, `omni_draw`, and wire command `draw` across Android, Desktop, and Browser.
+- **New Cross-Platform Wire Commands & CLI/MCP Tools**:
+  - `draw` (batched native strokes), `region_hash` (fast cropped pixel/DOM change hash), `fill_form` (sequential focus-verified multi-field fill + optional submit), and `highlight` (click-through target highlight ring on Android & Browser; honest `ERR_UNSUPPORTED` on headless Desktop).
+  - CLI commands: `script`, `draw`, `form`, `region`, `highlight`, `query` (System 1 local UI query & extractor), and `history` (daemon action recorder with `--to-script` / `--save-script` export).
+  - **24** annotated MCP tools in `omnipilot-mcp` (up from 18): added `omni_script`, `omni_draw`, `omni_form`, `omni_region`, `omni_highlight`, and `omni_query`.
+- **Workflow v2 & Token-Saving Perception**:
+  - Added branching/looping/reflex workflow steps (`if_visible`, `if_not_visible`, `repeat_until`, `retry`, `scroll_to`, `dismiss_if`, `wait_stable`, `burst_tap`, `dismiss_keyboard`, `select_all_replace`, `type_batch`, `assert_text`, `assert_not_text`, `assert_pkg`, `assert_changed`, `back_until_pkg`, `draw`, `region_hash`, `fill_form`, `highlight`).
+  - Added `--format dense` on `observe` / `omni_observe` to strip verbose class prefixes and save ~60–80% tokens, plus stale `ref` auto-rebind and `SmartDiffTracker` helpers.
+- **Zero-dependency MCP stdio server (`omnipilot-mcp`)**: JSON-RPC 2.0 server (`2025-11-25`, compatible with `2025-06-18`, `2025-03-26`, `2024-11-05`) reusing the running `omnipilot serve` daemon.
+- **Fast observe-first loop (`observe`, `wait-for`, `workflow`, `action-status`, `screen-keep-awake`)**: Compact UI trees with deterministic refs (`e1..eN`), `--format text|dense`, structural `--diff`, live NDJSON `--watch` delta stream, zero-PNG condition waiting (Android `uiEventSeq`, Browser `MutationObserver`, Desktop polling), semantic selectors, idempotent `--action-id`, and parameterized macros (`~/.omnipilot/macros/<name>.json`).
 - **Enhanced `screenshot` options**: Optional `--max-width`, `--quality`, `--format jpeg`, `--crop x,y,w,h`, `--frames`, `--interval-ms`, and Android `--contact-sheet` grid stitching while preserving default full-resolution PNG + paired JSON output.
-- **Android `KeepAwakeManager`**: Reversible `WAKE_LOCK` session lease (capped at 15 min; auto-released on pause/disconnect/timeout).
-- **Upgraded Agent Skill (`.agents/skills/omnipilot/`)** including `references/mcp-playbook.md`, plus zero-dependency benchmark runner (`cli/scripts/benchmark.mjs`).
-- Expanded protocol surface: **39** CLI commands, **34** wire `DEVICE_COMMANDS`, **18** MCP tools, and **17** `ERROR_CODES`.
+- **Material You / Material 3 Android UI Redesign (`android/`)**: Full Jetpack Compose Material You redesign with dynamic color, edge-to-edge dashboard, live connection telemetry (real auth RTT, keep-awake mode), permission progress indicator, collapsible security settings, polished `RestrictedSettingsSheet` & dialogs, and **25** crisp VectorDrawable UI icons (`res/drawable/ic_*.xml`), removing the unused `material-icons-extended` dependency.
+- **Polished Browser Extension Dark/Light Popup (`extension/`)**: Refined Manifest V3 popup UI with dark/light theme support, debounced URL/toggle saves, and clearer status/safety affordances.
+- **Upgraded Agent Skill (`.agents/skills/omnipilot/`)**: Added `references/omniscript-and-draw.md` and refreshed `SKILL.md` + all references with 1-call OmniScript, batched `draw` canvas painting, form fill, Slides/Docs, and gaming/region-hash recipes (strictly zero `.py` files).
+- **Zero-dependency benchmark runner (`cli/scripts/benchmark.mjs`)**.
+- **Exact protocol surface**: **46** CLI commands, **38** wire `DEVICE_COMMANDS`, **24** MCP tools, **17** `ERROR_CODES`, **67** OmniScript instructions, **20** draw primitives, and **25** new Android VectorDrawable icons.
 
 ### Faster
 - Single-call act+verify via `--observe` / `--observe-diff` / `--settle-ms` / `--speed fast|normal|human` across mutating CLI commands and MCP tools (smart UI hash settling replaces blind sleeps).
-- Agent-side batch execution in `workflow` (up to 50 steps in a single round-trip) with CLI sequential fallback for older agents.
-- Token usage lowered via compact text observations and structural diffs instead of repeated full PNGs.
+- Zero-LLM-round-trip painting and scripting via `omni_draw` / `omni_script` / `workflow v2` (up to 50 workflow steps or batched draw strokes per round-trip).
+- `--format dense` and `--diff` cut observation token overhead dramatically compared to full JSON bounds or repeated full PNGs.
 
 ### Fixed
-- **Desktop (`desktop/`)**: Fixed `screenshot` JPEG/PNG MIME mismatch on fallback; added `actionId` failure caching, workflow-level `actionId`, `click` (coordinate path) caching, stale `actionOrder` deduplication, pause checks in `workflow`, `computeObserveDiff`, and `returnObserve` across input/launch/open_url handlers.
-- **Browser Extension (`extension/`)**: Fixed stale `selector.ref` matching the whole DOM in `content.js`; made `wait_for` abort on Pause with case-insensitive matching; preserved `error.details` (`candidates`) over the wire; added `OffscreenCanvas` screenshot `maxWidth`/`crop`/`format: "jpeg"` transforms, `long_press` selector/observe support, failure caching, pause-aware `workflow`, and `observe` hash/diff.
-- **Android (`android/`)**: Implemented missing `workflow` step handlers (`long_press`, `click`, `move`, `open_url`, `clipboard`, `scroll`, `observe`, `screenshot`/`capture_series`), pause-aware workflow/wait delays, structured step error codes, failure caching + `action_status` errors, `click` selector support, `compact`/`interactiveOnly` filtering in `observe`, and `returnObserve` across core actions.
-- **CLI & MCP**: Fixed `smartSettleObserve` / `smartSettle` so `--observe-diff` / `observeDiff: true` computes actual diffs against the pre-action snapshot; corrected `workflow --help` wording for `--save`.
+- **Live QA & Cross-Platform Parity (Agent 1)**: Fixed focus-verified `type` preventing Title+Body concatenation in Google Keep across Android, Desktop, and Browser; added context-change settle after `launch`/`open_url`; retried transient empty frames after `BACK`.
+- **Android UI & Runtime Fixes (Agent 3)**: Fixed real auth RTT reporting, dangling foreground notification lifecycle on disconnect, dismissible error banners & log clearing, accurate keep-awake mode telemetry (`accessibility_overlay` | `partial_wakelock` | `none`), persisted UI preferences, and Browser Extension popup keystroke debounce.
+- **Final Audit & Parity Fixes (Agent 4)**:
+  - Advertised `draw`, `region_hash`, `fill_form`, and `highlight` in Android `Capabilities.BASE_ANDROID` and Browser Extension `CAPABILITIES`, and advertised `observe`, `wait_for`, `workflow`, `action_status`, `screen_keep_awake`, `draw`, `region_hash`, `fill_form` in Desktop `desktopCapabilities()` / `WindowsDriver.Capabilities()`.
+  - **Android (`PilotForegroundService.kt`)**: Fixed `fill_form` silently returning `submitted: true` when `submitSelector` failed to match or was ambiguous (now throws `ERR_TARGET_NOT_FOUND` / `ERR_AMBIGUOUS_TARGET` and reports actual tap result); implemented `submit` / `submitSelector` in workflow `fill_form` steps; checked pause signal on `burst_tap` delay.
+  - **Browser Extension (`extension/src/content.js`)**: Fixed `fill_form` ignoring failed `submitSelector` / `ENTER` submit results.
+  - **Desktop (`desktop/internal/protocol/superfast.go`, `desktop/internal/agent/superfast.go`)**: Accepted `format: "dense"` in `ParseObserve`; validated `submitSelector` in `ParseFillForm`; clamped `batchSize` (`<= 10`) and `gapMs` (`<= 500`) in `ParseDraw`; checked `Tap` / `Swipe` errors in `executeDraw` instead of silently inflating `dispatched`.
+- **Earlier v1.0.2 Hardening**: Fixed Desktop screenshot JPEG/PNG MIME mismatch, `actionId` failure caching & pause checks; Browser stale `selector.ref`, `wait_for` pause abort, `error.details` forwarding, and `OffscreenCanvas` transforms; Android workflow step handlers & `KeepAwakeManager` overlay/wakelock lifecycle; CLI `smartSettleObserve` diff computation.
 
 ### Notes
-- **Keep-awake platform scope**: Android holds a reversible hardware `WAKE_LOCK` (capped at 15 min, never modifies `SCREEN_OFF_TIMEOUT` or bypasses a secure lockscreen). Desktop currently uses a software lease (OS display sleep inhibition is best-effort per platform). Browser reports `supported: false` because extensions cannot control OS screen timeout.
-- **Android `versionCode`**: Bumped from `3` to `4` (`versionName = "1.0.2"`).
-
-## [1.0.0] - 2026-12-15
-
-- Initial cross-platform release with zero-dependency CLI (`omnipilot` / `omnic`), Chromium MV3 Browser Extension, Go desktop agents (Windows, Linux, macOS), and native Android companion app (`github` APK / `play` AAB flavors).
+- **Keep-awake platform scope**: Android holds a reversible `TYPE_ACCESSIBILITY_OVERLAY` (`FLAG_KEEP_SCREEN_ON`) with `PARTIAL_WAKE_LOCK` fallback (capped at 15 min, never modifies `SCREEN_OFF_TIMEOUT` or bypasses a secure lockscreen). Desktop uses a software lease. Browser reports `supported: false`.
+- **Android `versionCode`**: Bumped from `4` to `5` (`versionName = "1.0.2"`) so devices cleanly upgrade over the earlier `v1.0.2` APK.

@@ -12,7 +12,9 @@ test('extension content.js and background.js support draw, highlight, region_has
   for (const cmd of ['draw', 'highlight', 'region_hash', 'fill_form']) {
     assert.ok(content.includes(`case '${cmd}':`), `content.js missing case '${cmd}'`);
     assert.ok(background.includes(`case '${cmd}':`), `background.js missing case '${cmd}'`);
+    assert.ok(background.includes(`'${cmd}'`), `background.js missing capability '${cmd}'`);
   }
+  assert.ok(content.includes('if (subRes && subRes.ok === false) return subRes;'), 'fill_form must propagate submit errors');
   assert.ok(content.includes('pointerEvents: \'none\''), 'highlight ring must be click-through');
   assert.ok(content.includes('MutationObserver'), 'content.js wait_for must use MutationObserver');
   assert.ok(background.includes("step.type === 'if_visible'"), 'background.js workflow v2 missing if_visible');

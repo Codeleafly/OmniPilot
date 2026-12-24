@@ -987,7 +987,9 @@ class PilotForegroundService : Service() {
                                         repeat(count) { k ->
                                             if (SafetyGate.isPaused.value) throw PausedByUserException()
                                             GestureEngine.tap(acc, bx, by, 25L, screen.width, screen.height, false, null)
-                                            if (interval > 0L && k + 1 < count) SafetyGate.awaitDelayUnlessPaused(interval)
+                                            if (interval > 0L && k + 1 < count) {
+                                                if (!SafetyGate.awaitDelayUnlessPaused(interval)) throw PausedByUserException()
+                                            }
                                         }
                                     }
                                     "dismiss_if" -> {
@@ -1075,6 +1077,24 @@ class PilotForegroundService : Service() {
                                                 }
                                                 is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Selector matched ${r.candidates.size} elements.")
                                                 is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                                            }
+                                        }
+                                        if (CommandValidator.optBoolean(stepObj, "submit", false)) {
+                                            val subSel = SuperfastSupport.optSelector(
+                                                buildJsonObject {
+                                                    stepObj["submitSelector"]?.let { put("selector", it) }
+                                                },
+                                            )
+                                            if (subSel != null) {
+                                                when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), subSel, lastObservedRefs)) {
+                                                    is SelectorResolveResult.Matched -> {
+                                                        GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
+                                                    }
+                                                    is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Submit selector matched ${r.candidates.size} elements; pass nth or ref.")
+                                                    is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
+                                                }
+                                            } else {
+                                                executeKey(CommandValidator.parseKey(buildJsonObject { put("key", "ENTER") }))
                                             }
                                         }
                                     }
@@ -1513,6 +1533,7 @@ class PilotForegroundService : Service() {
                         }
                     }
                     val submit = CommandValidator.optBoolean(params, "submit", false)
+                    var submitted = false
                     if (submit) {
                         val subSel = SuperfastSupport.optSelector(
                             buildJsonObject {
@@ -1520,17 +1541,21 @@ class PilotForegroundService : Service() {
                             },
                         )
                         if (subSel != null) {
-                            val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), subSel, lastObservedRefs)
-                            if (r is SelectorResolveResult.Matched) {
-                                GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
+                            when (val r = SuperfastSupport.resolveSelectorOnTree(acc.getRootNode(), subSel, lastObservedRefs)) {
+                                is SelectorResolveResult.Matched -> {
+                                    submitted = GestureEngine.tap(acc, r.center.x, r.center.y, 50L, screen.width, screen.height, false, null)
+                                }
+                                is SelectorResolveResult.Ambiguous -> throw AmbiguousTargetException("Submit selector matched ${r.candidates.size} elements; pass nth or ref.")
+                                is SelectorResolveResult.NotFound -> throw TargetNotFoundException(r.reason)
                             }
                         } else {
                             executeKey(CommandValidator.parseKey(buildJsonObject { put("key", "ENTER") }))
+                            submitted = true
                         }
                     }
                     buildJsonObject {
                         put("filled", filled)
-                        put("submitted", submit)
+                        put("submitted", submitted)
                     }
                 }
 
