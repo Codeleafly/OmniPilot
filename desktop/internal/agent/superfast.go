@@ -1154,6 +1154,8 @@ func (d *Dispatcher) executeDraw(ctx context.Context, rawParams json.RawMessage)
 	}
 	start := time.Now()
 	dispatched := 0
+	failed := 0
+	var lastErr error
 	for i := 0; i < len(p.Strokes); i += p.BatchSize {
 		if d.Gate.IsPaused() {
 			return nil, safety.ErrPausedByUser
@@ -1176,7 +1178,14 @@ func (d *Dispatcher) executeDraw(ctx context.Context, rawParams json.RawMessage)
 			if len(s.Points) == 1 {
 				pt := s.Points[0]
 				if len(pt) == 2 {
-					_ = d.Driver.Tap(ctx, protocol.TapParams{X: pt[0], Y: pt[1], DurationMs: dur})
+					if tErr := d.Driver.Tap(ctx, protocol.TapParams{X: pt[0], Y: pt[1], DurationMs: dur}); tErr != nil {
+						if errors.Is(tErr, safety.ErrPausedByUser) || errors.Is(tErr, context.Canceled) || errors.Is(tErr, context.DeadlineExceeded) {
+							return nil, tErr
+						}
+						failed++
+						lastErr = tErr
+						continue
+					}
 					dispatched++
 				}
 				continue
@@ -1194,12 +1203,22 @@ func (d *Dispatcher) executeDraw(ctx context.Context, rawParams json.RawMessage)
 					DurationMs: dur,
 				}
 				if gErr := d.Driver.Gesture(ctx, protocol.GestureParams{Strokes: []protocol.GestureStroke{stroke}}); gErr != nil {
+					if errors.Is(gErr, safety.ErrPausedByUser) || errors.Is(gErr, context.Canceled) || errors.Is(gErr, context.DeadlineExceeded) {
+						return nil, gErr
+					}
 					// Fallback to Swipe from start to end on drivers without full polyline gesture
-					_ = d.Driver.Swipe(ctx, protocol.SwipeParams{
+					if sErr := d.Driver.Swipe(ctx, protocol.SwipeParams{
 						X1: int(gPts[0][0]), Y1: int(gPts[0][1]),
 						X2: int(gPts[len(gPts)-1][0]), Y2: int(gPts[len(gPts)-1][1]),
 						DurationMs: dur,
-					})
+					}); sErr != nil {
+						if errors.Is(sErr, safety.ErrPausedByUser) || errors.Is(sErr, context.Canceled) || errors.Is(sErr, context.DeadlineExceeded) {
+							return nil, sErr
+						}
+						failed++
+						lastErr = sErr
+						continue
+					}
 				}
 				dispatched++
 			}
@@ -1210,10 +1229,17 @@ func (d *Dispatcher) executeDraw(ctx context.Context, rawParams json.RawMessage)
 			}
 		}
 	}
-	return map[string]any{
+	if dispatched == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	res := map[string]any{
 		"dispatched": dispatched,
 		"elapsedMs":  time.Since(start).Milliseconds(),
-	}, nil
+	}
+	if failed > 0 {
+		res["failed"] = failed
+	}
+	return res, nil
 }
 
 func (d *Dispatcher) executeRegionHash(ctx context.Context, rawParams json.RawMessage) (any, error) {

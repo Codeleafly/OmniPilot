@@ -1904,14 +1904,15 @@
             if (!r?.ok) return r;
             filled += 1;
           }
+          let submitted = false;
           if (params.submit) {
-            if (params.submitSelector) {
-              await handleTapOrClick({ selector: params.submitSelector }, token);
-            } else {
-              await handlePageKey({ key: 'ENTER' }, token);
-            }
+            const subRes = params.submitSelector
+              ? await handleTapOrClick({ selector: params.submitSelector }, token)
+              : await handlePageKey({ key: 'ENTER' }, token);
+            if (subRes && subRes.ok === false) return subRes;
+            submitted = true;
           }
-          return { ok: true, data: { filled, submitted: Boolean(params.submit) } };
+          return { ok: true, data: { filled, submitted } };
         }
         case 'type':
           return await handleType(params, token);

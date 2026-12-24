@@ -66,7 +66,7 @@ func ParseObserve(raw json.RawMessage) (ObserveParams, error) {
 	default:
 		return p, invalidPayload("invalid observe screenshot mode %q", p.Screenshot)
 	}
-	if p.Format != "" && p.Format != "json" && p.Format != "text" {
+	if p.Format != "" && p.Format != "json" && p.Format != "text" && p.Format != "dense" {
 		return p, invalidPayload("invalid observe format %q", p.Format)
 	}
 	if p.MaxElements == 0 {
@@ -271,9 +271,13 @@ func ParseDraw(raw json.RawMessage) (DrawParams, error) {
 	}
 	if p.BatchSize <= 0 {
 		p.BatchSize = 8
+	} else if p.BatchSize > 10 {
+		p.BatchSize = 10
 	}
 	if p.GapMs < 0 {
 		p.GapMs = 0
+	} else if p.GapMs > 500 {
+		p.GapMs = 500
 	}
 	return p, nil
 }
@@ -320,6 +324,11 @@ func ParseFillForm(raw json.RawMessage) (FillFormParams, error) {
 	for i := range p.Fields {
 		if err := ValidateSelector(&p.Fields[i].Selector); err != nil {
 			return p, invalidPayload("fields[%d]: %v", i, err)
+		}
+	}
+	if p.SubmitSelector != nil {
+		if err := ValidateSelector(p.SubmitSelector); err != nil {
+			return p, invalidPayload("submitSelector: %v", err)
 		}
 	}
 	return p, nil

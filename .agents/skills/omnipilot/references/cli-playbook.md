@@ -20,6 +20,9 @@ omnic device-info --target windows --json
 ## 2. Fast Perception (Observe-First)
 
 ```bash
+# Ultra-compact dense snapshot (strips class prefixes, saves ~60-80% tokens)
+omnic observe --compact --format dense --target android
+
 # Compact text snapshot (5x-10x fewer tokens than raw JSON bounds)
 omnic observe --compact --format text --target android
 
@@ -35,6 +38,32 @@ omnic observe --watch --interval-ms 250 --max-events 20 --format text --target a
 # Wait for condition without screenshot polling
 omnic wait-for --text-contains "Done" --timeout-ms 30000 --target android --json
 omnic wait-for --text-gone "Loading" --package com.example.app --timeout-ms 15000 --json
+
+# Instant System 1 local UI query / region hash watch
+omnic query count --text "Item" --contains --target android --json
+omnic region --x 200 --y 600 --w 400 --h 260 --watch --timeout-ms 5000 --target android --json
+```
+
+## 2b. OmniScript (`.omni`), Batched Draw, Multi-Field Form & History
+
+See [`omniscript-and-draw.md`](./omniscript-and-draw.md) for copy-paste Google Keep, Space & Rocket painting, Slides/Docs, and gaming recipes.
+
+```bash
+# Lint, run & profile flat zero-AST OmniScript (67 instructions)
+omnic script --file ./task.omni --lint --json
+omnic script --file ./task.omni --var title="Notes" --profile --target android --json
+
+# Batched native drawing engine (20 primitives; zero LLM round-trip per stroke)
+omnic draw --ops-file ./scene.json --dry-run --json
+omnic draw --ops-file ./scene.json --batch-size 8 --gap-ms 10 --target android --json
+
+# Multi-field focus-verified form fill & optional submit
+omnic form --fields '[{"selector":{"text":"Title","contains":true},"text":"Hello","clear":true},{"selector":{"text":"Note","contains":true},"text":"World","clear":true}]' --target android --json
+
+# Visual target highlight ring (Android & Browser) & action history export
+omnic highlight --x 540 --y 960 --radius 36 --duration-ms 450 --target android --json
+omnic history --limit 20 --to-script --json
+omnic history --save-script my_flow --json
 ```
 
 ## 3. Screenshots & Audio (Visual / Game / Final Proof)

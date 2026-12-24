@@ -18,10 +18,11 @@ Key fields to inspect:
 
 ## 2. Fastest Native Android Loop
 
-1. Observe compact text tree (zero PNG cost):
+1. Observe ultra-compact dense/text tree (zero PNG cost):
    ```bash
-   omnic observe --compact --format text --target android
+   omnic observe --compact --format dense --target android
    ```
+   Use `omnic form` for multi-field inputs (e.g., Google Keep Title + Note) so focus is verified before typing, `omnic draw` for batched canvas painting (20 primitives), `omnic region --watch` for canvas/game pixel changes, and `omnic highlight` for click-through debug rings (`TYPE_ACCESSIBILITY_OVERLAY`).
 2. Act semantically and return settled diff in one call:
    ```bash
    omnic tap --text "Wi-Fi" --speed fast --observe-diff --target android --json

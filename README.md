@@ -5,23 +5,23 @@
 Repository: [https://github.com/Codeleafly/OmniPilot](https://github.com/Codeleafly/OmniPilot)
 
 OmniPilot separates **eyes and hands** from agent reasoning across five target platforms (`android`, `windows`, `linux`, `macos`, `browser`):
-- **`cli/` (`omnipilot` / `omnic` & `omnipilot-mcp`)**: Pure Node.js ESM CLI with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), **39** one-shot flag commands over **34** wire `DEVICE_COMMANDS`, parameterized macros, `cli/scripts/benchmark.mjs`, and a zero-dependency stdio MCP server (`omnipilot-mcp`, **18** annotated tools, protocol `2025-11-25`).
-- **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.2`) for Chrome, Edge, Brave, Opera, and Vivaldi providing DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
-- **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.2`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
-- **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose Material 3 companion app (`v1.0.2`) for **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService` for hardware-equivalent `CTRL+W` / `ALT+TAB` / `F1..F24` combos; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
-- **`.agents/skills/omnipilot/` (`agentskills.io` Agent Skill)**: Portable, Markdown-only skill package ([`SKILL.md`](.agents/skills/omnipilot/SKILL.md) + `references/`) teaching Antigravity, Claude Code, OpenAI Codex CLI, and Gemini CLI how to run OmniPilot's observe-first MCP/CLI loop, Android Native & IME control, and error recovery safely.
+- **`cli/` (`omnipilot` / `omnic` & `omnipilot-mcp`)**: Pure Node.js ESM CLI with **zero external npm dependencies**, hosting a multi-device RFC 6455 WebSocket server (`serve`), single-use pairing URL generation (`pair`), HMAC-SHA256 challenge-response authentication, local IPC (`~/.omnipilot`), **46** one-shot flag commands over **38** wire `DEVICE_COMMANDS`, flat zero-AST **OmniScript** micro-DSL (**67** instructions), batched **`draw`** engine (**20** geometry primitives), parameterized macros, `cli/scripts/benchmark.mjs`, and a zero-dependency stdio MCP server (`omnipilot-mcp`, **24** annotated tools, protocol `2025-11-25`).
+- **`extension/` (OmniPilot Browser Bridge)**: Zero-dependency Chromium **Manifest V3** browser extension (`platform: "browser"`, `v1.0.2`) for Chrome, Edge, Brave, Opera, and Vivaldi with a polished dark/light popup, DOM UI coordinate extraction, HiDPI viewport screenshots, pointer/keyboard dispatch, batched `draw`, `fill_form`, `region_hash`, `highlight`, tab & navigation controls (`windows` and `browser`), opt-in gated page `eval`, and an on-popup kill-switch.
+- **`desktop/` (`omnipilot-agent`)**: Zero-dependency Go (`1.24`) companion agent (`v1.0.2`) for **Windows**, **Linux**, and **macOS** sharing a pure-stdlib WebSocket/HMAC/binary core with native screen capture, UI tree inspection, mouse/keyboard/touch automation, batched `draw`, `region_hash`, `fill_form`, WAV audio recording, root-jailed file transfer, window management, native OS approval dialogs, and gated shell execution.
+- **`android/` (`dev.omnipilot.app`)**: Kotlin + Jetpack Compose **Material You / Material 3** companion app (`v1.0.2`, `versionCode = 5`) featuring dynamic color, **25** crisp VectorDrawable UI icons, live telemetry & permission progress, collapsible security settings, polished Android 13+ Restricted Settings sheet, and **Native Android OS Automation** (`AccessibilityService` UI coordinates, multi-touch gestures, batched `draw`, `highlight`, `region_hash`, `fill_form`, Android 11+ screenshots; optional `OmniPilotImeService` `InputMethodService`; `MediaProjection` + `AudioPlaybackCapture`; flavor-isolated storage).
+- **`.agents/skills/omnipilot/` (`agentskills.io` Agent Skill)**: Portable, Markdown-only skill package ([`SKILL.md`](.agents/skills/omnipilot/SKILL.md) + `references/`) teaching Antigravity, Claude Code, OpenAI Codex CLI, and Gemini CLI how to run OmniPilot's observe-first MCP/CLI loop, **OmniScript & batched Draw recipes**, Android Native & IME control, and error recovery safely.
 
 ---
 
 ## Documentation Index
 
 - **[Getting Started](docs/GETTING_STARTED.md)** — Install CLI, start `omnic serve`, pair Android/Desktop/Browser, install the Agent Skill, and configure VPS `wss://` TLS proxies.
-- **[AI Agent Guide](docs/AI_AGENT_GUIDE.md)** — End-to-end guide for Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI, and MCP clients (`omnipilot-mcp` 18 tools, `SKILL.md` installation, observe-first loop, parameterized macros, CAPTCHA checkpoints).
-- **[CLI Reference](docs/CLI_REFERENCE.md)** — Complete command-by-command and flag-by-flag reference across all **39** CLI commands, **34** wire methods, and **18** MCP tools.
-- **[Android Guide](docs/ANDROID_GUIDE.md)** — Native Android OS automation (`AccessibilityService`, `OmniPilotImeService`, `MediaProjection`, `KeepAwakeManager`), Permission Matrix, Android 13+ Restricted Settings, and `github` vs `play` flavors.
-- **[Desktop & Browser Guide](docs/DESKTOP_AND_BROWSER_GUIDE.md)** — Windows, Linux (X11/Wayland), and macOS agent flags, hotkeys & OS prerequisites, plus Chromium MV3 Extension setup, HiDPI normalization, `observe`/`wait_for`, and boundaries.
+- **[AI Agent Guide](docs/AI_AGENT_GUIDE.md)** — End-to-end guide for Antigravity, Claude Code, OpenAI Codex CLI, Gemini CLI, and MCP clients (`omnipilot-mcp` **24** tools, `SKILL.md` installation, OmniScript, observe-first loop, parameterized macros, CAPTCHA checkpoints).
+- **[CLI Reference](docs/CLI_REFERENCE.md)** — Complete command-by-command and flag-by-flag reference across all **46** CLI commands, **38** wire methods, **67** OmniScript instructions, **20** draw primitives, and **24** MCP tools.
+- **[Android Guide](docs/ANDROID_GUIDE.md)** — Material You UI redesign (**25** VectorDrawables), Native Android OS automation (`AccessibilityService`, `OmniPilotImeService`, `MediaProjection`, `KeepAwakeManager`), Permission Matrix, Android 13+ Restricted Settings, `versionCode 5`, and `github` vs `play` flavors.
+- **[Desktop & Browser Guide](docs/DESKTOP_AND_BROWSER_GUIDE.md)** — Windows, Linux (X11/Wayland), and macOS agent flags, hotkeys & OS prerequisites, plus Chromium MV3 Extension setup (dark/light popup), HiDPI normalization, `observe`/`wait_for`/`draw`/`region_hash`/`fill_form`, and boundaries.
 - **[Troubleshooting & Security](docs/TROUBLESHOOTING_AND_SECURITY.md)** — Security architecture, all **17** `ERR_*` codes with fixes, and FAQ.
-- **[Agent Skill (`SKILL.md`)](.agents/skills/omnipilot/SKILL.md)** — Standard `agentskills.io` skill for AI coding agents ([MCP Playbook](.agents/skills/omnipilot/references/mcp-playbook.md), [Mobile Control](.agents/skills/omnipilot/references/mobile-control.md), [CLI Playbook](.agents/skills/omnipilot/references/cli-playbook.md), [Error Recovery](.agents/skills/omnipilot/references/error-recovery.md)).
+- **[Agent Skill (`SKILL.md`)](.agents/skills/omnipilot/SKILL.md)** — Standard `agentskills.io` skill for AI coding agents ([MCP Playbook](.agents/skills/omnipilot/references/mcp-playbook.md), [OmniScript & Draw](.agents/skills/omnipilot/references/omniscript-and-draw.md), [Mobile Control](.agents/skills/omnipilot/references/mobile-control.md), [CLI Playbook](.agents/skills/omnipilot/references/cli-playbook.md), [Error Recovery](.agents/skills/omnipilot/references/error-recovery.md)).
 - **[Architecture Blueprint (`PLAN.md`)](PLAN.md)** — Protocol framing, wire schemas, repository layout, and subsystem design.
 
 ---
@@ -233,7 +233,7 @@ server {
 
 ## CLI Command Reference
 
-All action commands accept `--target <id|platform|name>` (for multi-device routing), `--json` for structured machine output, and `--timeout <ms>` (default `15000`; `30000` for `files read`, `files write`, and `shell`; `audio`, `screenshot --frames`, `workflow`, and long gestures auto-scale above `15000`). OmniPilot exposes **39 CLI commands** (5 daemon/IPC commands + 34 device action commands/shorthands over **34** wire `DEVICE_COMMANDS`), plus the zero-dependency **`omnipilot-mcp`** stdio MCP server (**18** annotated tools).
+All action commands accept `--target <id|platform|name>` (for multi-device routing), `--json` for structured machine output, and `--timeout <ms>` (default `15000`; `30000` for `files read`, `files write`, and `shell`; `audio`, `screenshot --frames`, `workflow`, and long gestures auto-scale above `15000`). OmniPilot exposes **46 CLI commands** (5 daemon/IPC commands + 41 device/automation commands & shorthands over **38** wire `DEVICE_COMMANDS`), **67** OmniScript DSL instructions, **20** batched `draw` primitives, plus the zero-dependency **`omnipilot-mcp`** stdio MCP server (**24** annotated tools).
 
 ### Daemon & Multi-Device
 - `omnic serve [--host 127.0.0.1] [--port 8765] [--public-url <url>] [--out-dir ./screenshots_omniC] [--daemon] [--idle-timeout <sec>] [--json]`
@@ -243,7 +243,14 @@ All action commands accept `--target <id|platform|name>` (for multi-device routi
 - `omnic stop [--timeout <ms>] [--json]`
 
 ### Capture, Fast Perception & Automation Control
-- `omnic observe [--compact | --full-tree] [--diff] [--interactive-only] [--screenshot none|thumb|full] [--max-elements <1..500>] [--format json|text] [--watch] [--interval-ms <100..5000>] [--max-events <1..1000>] [--out-dir ./screenshots_omniC] [--target <dev>] [--json]`
+- `omnic observe [--compact | --full-tree] [--diff] [--interactive-only] [--screenshot none|thumb|full] [--max-elements <1..500>] [--format json|text|dense] [--watch] [--interval-ms <100..5000>] [--max-events <1..1000>] [--out-dir ./screenshots_omniC] [--target <dev>] [--json]`
+- `omnic script (--file <path> | --code <text> | --run <name> | --save <name> | --list | --show <name> | --delete <name> | --export <name> --out <file> | --import <name> --in <file>) [--var <key=value>]... [--dry-run | --lint] [--profile] [--target <dev>] [--json]` *(flat zero-AST OmniScript `.omni` DSL with **67** instructions)*
+- `omnic draw (--ops '<json>' | --ops-file <path>) [--width <px>] [--height <px>] [--batch-size <1..10>] [--gap-ms <0..500>] [--dry-run] [--target <dev>] [--json]` *(batched native drawing engine with **20** geometry primitives)*
+- `omnic form --fields '<json>' [--submit] [--submit-selector '<json>'] [--target <dev>] [--json]` *(multi-field focus-verified form fill)*
+- `omnic region --x <px> --y <px> --w <px> --h <px> [--prev-hash <hex>] [--watch] [--timeout-ms <ms>] [--target <dev>] [--json]` *(fast cropped region hash / change watch)*
+- `omnic highlight --x <px> --y <px> [--radius <px>] [--duration-ms <ms>] [--color <hex>] [--target <dev>] [--json]` *(click-through target highlight ring; `ERR_UNSUPPORTED` on headless desktop)*
+- `omnic query <find|exists|count|extract-text|dump-table> [--text <s>] [--content-desc <s>] [--resource-id <s>] [--class-name <s>] [--contains] [--target <dev>] [--json]` *(System 1 local UI query & extractor)*
+- `omnic history [--limit <n>] [--to-script] [--save-script <name>] [--clear] [--json]` *(inspect recent daemon actions or export as reusable `.omni` script)*
 - `omnic workflow (--steps-file <path> | --steps '<json>' | --run <name> | --list-macros | --delete-macro <name>) [--save <name>] [--description <text>] [--var <key=value>]... [--stop-on-error | --continue-on-error] [--keep-screen-on-minutes <0..120>] [--no-final-observe] [--speed fast|normal|human] [--action-id <id>] [--target <dev>] [--json]`
 - `omnic wait-for [--text <str>] [--text-contains <str>] [--text-gone <str>] [--content-desc <str>] [--content-desc-contains <str>] [--content-desc-gone <str>] [--resource-id <str>] [--package <str>] [--class-name <str>] [--timeout-ms <100..300000>] [--interval-ms <60..2000>] [--target <dev>] [--json]`
 - `omnic action-status [--action-id <id> | <id>] [--target <dev>] [--json]`
@@ -366,7 +373,7 @@ When sideloading the APK on Android 13 or newer, the OS disables Accessibility s
 | **`github`** | `.apk` | `MANAGE_EXTERNAL_STORAGE` (All Files `/sdcard/`) | `android/app/src/github/` |
 | **`play`** | `.aab` | **None** — Scoped Storage / SAF (`ACTION_OPEN_DOCUMENT_TREE`) | `android/app/src/play/` |
 
-Android builds default to `versionCode = 4` (overridable via `ANDROID_VERSION_CODE`) and `versionName = "1.0.2"`. Release builds in `.github/workflows/release.yml` require persistent signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), and CI debug builds in `.github/workflows/ci.yml` optionally apply `ANDROID_DEBUG_KEYSTORE_BASE64` (`DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) so debug APKs preserve a stable signing certificate across runs.
+Android builds default to `versionCode = 5` (overridable via `ANDROID_VERSION_CODE`) and `versionName = "1.0.2"`. Release builds in `.github/workflows/release.yml` require persistent signing secrets (`ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`), and CI debug builds in `.github/workflows/ci.yml` optionally apply `ANDROID_DEBUG_KEYSTORE_BASE64` (`DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) so debug APKs preserve a stable signing certificate across runs.
 
 GitHub Releases (`v*` tags via `.github/workflows/release.yml`) publish **10 artifacts**:
 - `app-github-release.apk` and `app-play-release.aab`
@@ -416,9 +423,9 @@ CLI + Extension checks, Windows/Linux/macOS Go builds (`CGO_ENABLED=1` on macOS)
 
 ---
 
-## Post-v1.0.0 Roadmap
+## Post-v1.0.2 Roadmap
 
-The following items are **not** included in `v1.0.0` and are planned for future releases:
+The following items are **not** included in `v1.0.2` and are planned for future releases:
 - Cross-origin iframe UI/input coordination in `extension/` (`all_frames` coordinator) and dedicated Firefox / Safari WebExtension packaging
 - Optional npm registry publication for `omnipilot` / Homebrew tap for `omnipilot-agent` alongside GitHub Release archives
 - Native Linux X11/Wayland AT-SPI2 / input integration and global hotkey listener without relying on external CLI helpers

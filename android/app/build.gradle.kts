@@ -15,7 +15,7 @@ android {
         applicationId = "dev.omnipilot.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 4
+        versionCode = System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull() ?: 5
         versionName = "1.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
